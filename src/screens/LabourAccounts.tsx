@@ -80,25 +80,20 @@ export function LabourAccounts({ initialPaymentOperation }: { initialPaymentOper
   const calendarDateKey = (day: number) => `${calendarMonth.getFullYear()}-${String(calendarMonth.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   const activeCalendarDate = calendarTarget === 'from' ? saleDateFrom : calendarTarget === 'to' ? saleDateTo : `${attendanceMonth}-01`;
   const activeAccounts = useMemo(() => moneyAccounts.filter(a => a.active), [moneyAccounts]);
-  const saleBagBreakdown = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const sale of sales) {
-      if (sale.date !== todayDhaka()) continue;
-      for (const item of sale.items ?? []) {
-        if (item.includeInLandingBags === false || !['small', 'medium', 'large'].includes(item.unit) || item.enteredQty <= 0 || item.qtyKg <= 0) continue;
-        const kgPerBag = Math.round(item.qtyKg / item.enteredQty * 100) / 100;
-        if (kgPerBag > 0) counts.set(kgPerBag, (counts.get(kgPerBag) ?? 0) + item.enteredQty);
-      }
-    }
-    return [...counts.entries()].sort((a, b) => b[0] - a[0]);
-  }, [sales]);
-  const totalSaleBags = saleBagBreakdown.reduce((sum, [, count]) => sum + count, 0);
   const bagLinesFor = (sale: typeof sales[number]) => (sale.items ?? []).flatMap(item => {
-    if (!['small', 'medium', 'large'].includes(item.unit) || item.enteredQty <= 0 || item.qtyKg <= 0) return [];
-    return [{ included: item.includeInLandingBags !== false, productName: item.productName, count: item.enteredQty, kgPerBag: Math.round(item.qtyKg / item.enteredQty * 100) / 100, totalKg: item.qtyKg }];
+    if (item.includeInLandingBags === false || !['small', 'medium', 'large'].includes(item.unit) || item.enteredQty <= 0 || item.qtyKg <= 0) return [];
+    return [{ count: item.enteredQty, kgPerBag: Math.round(item.qtyKg / item.enteredQty * 100) / 100, totalKg: item.qtyKg }];
   });
   const saleHistory = sales.map(sale => ({ ...sale, bagLines: bagLinesFor(sale) })).filter(sale => sale.bagLines.length).sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
   const todaySaleHistory = saleHistory.filter(sale => sale.date === todayDhaka());
+  const countsByWeight = new Map<number, number>();
+  for (const sale of todaySaleHistory) {
+    for (const line of sale.bagLines) {
+      countsByWeight.set(line.kgPerBag, (countsByWeight.get(line.kgPerBag) ?? 0) + line.count);
+    }
+  }
+  const saleBagBreakdown = [...countsByWeight.entries()].sort((a, b) => b[0] - a[0]);
+  const totalSaleBags = saleBagBreakdown.reduce((sum, [, count]) => sum + count, 0);
   const transportRates = business.bagTransportRates ?? { '25': 3, '50': 6 };
   const configuredBagWeights = [...new Set([...saleHistory.flatMap(sale => sale.bagLines.map(line => line.kgPerBag)), ...Object.keys(transportRates).map(Number).filter(weight => weight > 0), 25, 50])].sort((a, b) => b - a);
   const transportTotalFor = (rows: typeof saleHistory, rates: Record<string, number>) => rows.reduce((total, sale) => total + sale.bagLines.reduce((sum, line) => sum + line.count * (rates[String(line.kgPerBag)] ?? 0), 0), 0);
@@ -127,11 +122,11 @@ export function LabourAccounts({ initialPaymentOperation }: { initialPaymentOper
     } catch (e) { setRatesError(e instanceof Error ? e.message : tx('দর সংরক্ষণ করা যায়নি।', 'Could not save transport rates.')); }
     finally { setSavingRates(false); }
   };
-  const historyTotalKg = saleHistory.reduce((total, sale) => total + sale.bagLines.reduce((sum, line) => sum + (line.included ? line.totalKg : 0), 0), 0);
-  const historyTotalBags = saleHistory.reduce((total, sale) => total + sale.bagLines.reduce((sum, line) => sum + (line.included ? line.count : 0), 0), 0);
+  const historyTotalKg = saleHistory.reduce((total, sale) => total + sale.bagLines.reduce((sum, line) => sum + line.totalKg, 0), 0);
+  const historyTotalBags = saleHistory.reduce((total, sale) => total + sale.bagLines.reduce((sum, line) => sum + line.count, 0), 0);
   const historyTransportTotal = transportTotalFor(saleHistory, transportRates);
   const filteredSaleHistory = saleHistory.filter(sale => (!saleDateFrom || sale.date >= saleDateFrom) && (!saleDateTo || sale.date <= saleDateTo));
-  const filteredTotalBags = filteredSaleHistory.reduce((total, sale) => total + sale.bagLines.reduce((sum, line) => sum + (line.included ? line.count : 0), 0), 0);
+  const filteredTotalBags = filteredSaleHistory.reduce((total, sale) => total + sale.bagLines.reduce((sum, line) => sum + line.count, 0), 0);
   const filteredTransportTotal = transportTotalFor(filteredSaleHistory, transportRates);
   type DailyBagSale = { date: string; bagsByWeight: Record<string, number>; totalBags: number; transportTotal: number };
   const dailySaleRows = filteredSaleHistory.reduce((days, sale) => {
@@ -139,7 +134,6 @@ export function LabourAccounts({ initialPaymentOperation }: { initialPaymentOper
     for (const line of sale.bagLines) {
       const weight = String(line.kgPerBag);
       day.transportTotal += line.count * (transportRates[weight] ?? 0);
-      if (!line.included) continue;
       day.bagsByWeight[weight] = (day.bagsByWeight[weight] ?? 0) + line.count;
       day.totalBags += line.count;
     }
@@ -435,7 +429,7 @@ export function LabourAccounts({ initialPaymentOperation }: { initialPaymentOper
               </View>)}
               <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingHorizontal: 9, backgroundColor: '#F0FDFA', borderRadius: 8, marginTop: 4 }}>
                 <Text style={{ width: 130, color: color.text, fontWeight: '900' }}>{tx('সর্বমোট', 'Grand Total')}</Text>
-                {configuredBagWeights.map(weight => <Text key={weight} style={{ width: 90, color: color.text, textAlign: 'right', fontWeight: '800' }}>{n(filteredSaleHistory.reduce((sum, sale) => sum + sale.bagLines.filter(line => line.included && line.kgPerBag === weight).reduce((lineSum, line) => lineSum + line.count, 0), 0))}</Text>)}
+                {configuredBagWeights.map(weight => <Text key={weight} style={{ width: 90, color: color.text, textAlign: 'right', fontWeight: '800' }}>{n(filteredSaleHistory.reduce((sum, sale) => sum + sale.bagLines.filter(line => line.kgPerBag === weight).reduce((lineSum, line) => lineSum + line.count, 0), 0))}</Text>)}
                 <Text style={{ width: 105, color: '#0F766E', textAlign: 'right', fontWeight: '900' }}>{n(filteredTotalBags)}</Text>
                 <Text style={{ width: 125, color: '#0F766E', textAlign: 'right', fontWeight: '900' }}>{m(filteredTransportTotal)}</Text>
               </View>
