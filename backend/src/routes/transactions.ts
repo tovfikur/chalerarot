@@ -270,7 +270,7 @@ async function editSale(req: Request, res: Response) {
         const lineCogs = round2(qtyKg * unitCost);
         const negativeStockQtyKg = round2(Math.max(0, qtyKg - Math.max(0, product.qtyKg)));
         subtotal = round2(subtotal + qtyKg * rate); cogs = round2(cogs + lineCogs);
-        savedItems.push({ productId: product.id, unit: line.unit, enteredQty, qtyKg, rate, unitCost, cogs: lineCogs, negativeStockQtyKg });
+        savedItems.push({ includeInLandingBags: line.includeInLandingBags !== false, productId: product.id, unit: line.unit, enteredQty, qtyKg, rate, unitCost, cogs: lineCogs, negativeStockQtyKg });
         const customCostNote = Math.abs(unitCost - currentAvg) >= 0.01;
         const nextAverage = product.qtyKg - qtyKg > 0 ? round2((product.stockValue - qtyKg * unitCost) / (product.qtyKg - qtyKg)) : unitCost;
         await writeMovement(t, product.id, {
@@ -561,6 +561,7 @@ tx.get('/sales/:id', async (req: Request, res: Response) => {
   const netTotal = Math.max(0, round2(s.total - returnTotal));
 
   const regularItems = s.items.map(it => ({
+    includeInLandingBags: it.includeInLandingBags,
     productId: it.productId,
     productName: it.product.name,
     unit: it.unit,
@@ -652,7 +653,7 @@ tx.post('/sales', async (req: Request, res: Response) => {
       const allowNegativeStock = (await t.businessSettings.findUnique({ where: { id: 'main' }, select: { allowNegativeStock: true } }))?.allowNegativeStock ?? false;
       let sub = 0, cogs = 0;
       let returnTotalAmount = 0, returnCogsReversed = 0;
-      const items: { productId: string; unit: string; enteredQty: number; qtyKg: number; rate: number; unitCost: number; cogs: number; negativeStockQtyKg: number }[] = [];
+      const items: { includeInLandingBags: boolean; productId: string; unit: string; enteredQty: number; qtyKg: number; rate: number; unitCost: number; cogs: number; negativeStockQtyKg: number }[] = [];
       const saleMovementIds: string[] = [];
       const returnMovementIds: string[] = [];
       const returnItems: {
@@ -690,7 +691,7 @@ tx.post('/sales', async (req: Request, res: Response) => {
           const negativeStockQtyKg = round2(Math.max(0, qtyKg - Math.max(0, p.qtyKg)));
           cogs += lineCogs;
           sub += round2(qtyKg * rate);
-          items.push({ productId: p.id, unit: l.unit, enteredQty: entered, qtyKg, rate, unitCost, cogs: lineCogs, negativeStockQtyKg });
+          items.push({ includeInLandingBags: l.includeInLandingBags !== false, productId: p.id, unit: l.unit, enteredQty: entered, qtyKg, rate, unitCost, cogs: lineCogs, negativeStockQtyKg });
           // Selling leaves quantity AND inventory value (AVCO out).
           const customCostNote = Math.abs(unitCost - currentAvg) >= 0.01;
           const nextAverage = p.qtyKg - qtyKg > 0 ? round2((p.stockValue - qtyKg * unitCost) / (p.qtyKg - qtyKg)) : unitCost;
@@ -1307,13 +1308,13 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     periodFinance('day'),
     lifetimeFinance(),
     db.stockMovement.findMany({ where: { type: { in: ['ADJUSTMENT', 'REVALUE'] }, bucket: 'sellable' }, include: { product: { select: { name: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
-    db.saleItem.findMany({ select: { saleId: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, product: { select: { name: true, code: true } } } }),
+    db.saleItem.findMany({ select: { saleId: true, includeInLandingBags: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, product: { select: { name: true, code: true } } } }),
     db.purchaseItem.findMany({ select: { purchaseId: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, product: { select: { name: true, code: true } } } }),
   ]);
-  const saleLinesById = new Map<string, { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[]>();
+  const saleLinesById = new Map<string, { includeInLandingBags: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[]>();
   for (const line of saleLines) {
     const list = saleLinesById.get(line.saleId) ?? [];
-    list.push({ productId: line.productId, productName: line.product.name, productCode: line.product.code ?? undefined, unit: line.unit, enteredQty: line.enteredQty, qtyKg: line.qtyKg, rate: line.rate });
+    list.push({ includeInLandingBags: line.includeInLandingBags, productId: line.productId, productName: line.product.name, productCode: line.product.code ?? undefined, unit: line.unit, enteredQty: line.enteredQty, qtyKg: line.qtyKg, rate: line.rate });
     saleLinesById.set(line.saleId, list);
   }
   const purchaseLinesById = new Map<string, { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[]>();

@@ -24,6 +24,7 @@ import { partyBalanceSnapshot } from '../partyBalance';
 
 export interface FormItemLine {
   id: string;
+  includeInLandingBags?: boolean;
   code: string;
   productId: string;
   name: string;
@@ -432,6 +433,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
         const unit = (line.unit || 'medium') as BagUnit;
         const per = product ? kgPerUnit(product, unit) : 1;
         return { id: `edit_${index}`, code: product?.code ?? '', productId: line.productId!, name: line.productName, unit,
+          includeInLandingBags: line.includeInLandingBags !== false,
           qty: String(line.enteredQty), rate: String(roundToMoney(line.rate * per)),
           purchaseRate: mode === 'sale' ? String(roundToMoney((line.unitCost ?? product?.cost ?? 0) * per)) : '',
           otherCost: mode === 'purchase' ? String(line.otherCost ?? 0) : '',
@@ -1084,6 +1086,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           productId: pId,
           unit: unit,
           enteredQty: enteredQty,
+          includeInLandingBags: isSale ? l.includeInLandingBags !== false : undefined,
           rate: Math.round(ratePerKg * 100) / 100,
           unitCost: isSale ? Math.round(unitCostPerKg * 100) / 100 : undefined,
           otherCost: !isSale && otherCostPerBag > 0 ? otherCostPerBag : undefined,
@@ -2005,7 +2008,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
               </>
             )}
             <Text style={[styles.th, { width: 125, textAlign: 'center' }]}>{tx('মোট (৳)', 'Total (৳)')}</Text>
-            <Text style={[styles.th, { width: 48, textAlign: 'center' }]}>{tx('অ্যাকশন', 'Action')}</Text>
+            <Text style={[styles.th, { width: isSale ? 94 : 48, textAlign: 'center' }]}>{tx('অ্যাকশন', 'Action')}</Text>
           </View>
 
           {/* Table Rows */}
@@ -2410,8 +2413,19 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                   </View>
                 </View>
 
-                {/* Direct Action (Delete) Button - Mouse only, skipped by keyboard Tab */}
-                <View style={[styles.td, { width: 48, alignItems: 'center', justifyContent: 'center' }]}>
+                <View style={[styles.td, { width: isSale ? 94 : 48, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center' }]}>
+                  {isSale && (
+                    <Pressable
+                      accessibilityRole="checkbox"
+                      accessibilityLabel={tx(`ল্যান্ডিং খরচের বস্তার হিসাবে সারি ${toBnDigits(String(rowIdx + 1))} অন্তর্ভুক্ত করুন`, `Include row ${rowIdx + 1} in landing bag count`)}
+                      accessibilityState={{ checked: row.includeInLandingBags !== false }}
+                      aria-checked={row.includeInLandingBags !== false}
+                      onPress={() => setItems(prev => prev.map(item => item.id === row.id ? { ...item, includeInLandingBags: item.includeInLandingBags === false } : item))}
+                      style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}
+                    >
+                      <AppIcon name={row.includeInLandingBags !== false ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} iconColor={row.includeInLandingBags !== false ? '#006CE5' : '#536D87'} />
+                    </Pressable>
+                  )}
                   <TouchableOpacity
                     onPress={() => removeRow(rowIdx)}
                     style={[styles.deleteRowBtnDirect, { height: 38, width: 38 }]}

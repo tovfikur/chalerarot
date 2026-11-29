@@ -140,6 +140,7 @@ model Sale {
 }
 
 model SaleItem {
+  includeInLandingBags Boolean @default(true)
   id         String  @id @default(cuid())
   saleId     String
   sale       Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
