@@ -221,10 +221,10 @@ export const api = {
     products: import('./store').Product[];
     customers: import('./store').Party[];
     vendors: import('./store').Party[];
-    sales: { id: string; customerId?: string; date: string; total: number; paid: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
-    purchases: { id: string; vendorId: string; date: string; createdAt?: string; total: number; paid: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
+    sales: { id: string; customerId?: string; date: string; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
+    purchases: { id: string; vendorId: string; date: string; createdAt?: string; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
     customerPayments: { id: string; paymentNo: string; transactionNo?: string; customerId: string; amount: number; date: string; note?: string; method?: string; returnId?: string; returnNo?: string; createdAt?: string; saleId?: string; accountId?: string; accountName?: string }[];
-    vendorPayments: { id: string; paymentNo: string; transactionNo?: string; vendorId: string; amount: number; date: string; note?: string; returnId?: string; returnNo?: string; createdAt?: string; purchaseId?: string; accountId?: string; accountName?: string }[];
+    vendorPayments: { id: string; paymentNo: string; transactionNo?: string; vendorId: string; amount: number; date: string; note?: string; returnId?: string; returnNo?: string; createdAt?: string; purchaseId?: string; method?: string; accountId?: string; accountName?: string }[];
     movements: { id: string; productId: string; productName: string; type: string; qty: number; bags: number; unitCost: number; bagUnitPrice: number; amount: number; date: string; transactionNo?: string; note?: string }[];
     expenses: Expense[];
     returns: ReturnSummary[];

@@ -42,9 +42,12 @@ async function hashPassword(password: string): Promise<string> {
 }
 
 async function main() {
-  // Validate both records before writing either one.
-  const users = [readUser('admin'), readUser('staff')];
-  if (users[0].email === users[1].email) throw new Error('Admin and staff seed emails must be different');
+  const users = [readUser('admin')];
+  if (!process.argv.includes('--admin-only')) {
+    const staff = readUser('staff');
+    if (users[0].email === staff.email) throw new Error('Admin and staff seed emails must be different');
+    users.push(staff);
+  }
 
   for (const user of users) {
     const existing = await db.user.findUnique({ where: { email: user.email }, select: { id: true } });

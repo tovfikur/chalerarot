@@ -1296,14 +1296,14 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     db.vendor.findMany({ where: { deletedAt: null }, orderBy: { name: 'asc' } }),
     db.sale.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     db.purchase.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
-    db.customerPayment.findMany({ where: { active: true }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
-    db.vendorPayment.findMany({ where: { active: true }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
+    db.customerPayment.findMany({ where: { active: true }, include: { allocations: { select: { saleId: true, amount: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
+    db.vendorPayment.findMany({ where: { active: true }, include: { allocations: { select: { purchaseId: true, amount: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     db.stockMovement.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 500, include: { product: { select: { name: true, mediumBagKg: true } } } }),
     db.expense.findMany({ where: { deletedAt: null }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     db.productReturn.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     moneyBalances(),
     accountBalances(),
-    db.moneyMovement.findMany({ where: { active: true, sourceType: { in: ['expense', 'sale', 'customerPayment', 'vendorPayment', 'purchase'] } }, select: { sourceId: true, sourceType: true, method: true, moneyAccountId: true, transactionNo: true } }),
+    db.moneyMovement.findMany({ where: { active: true, sourceType: { in: ['expense', 'sale', 'customerPayment', 'vendorPayment', 'purchase'] } }, select: { sourceId: true, sourceType: true, method: true, moneyAccountId: true, transactionNo: true, amount: true } }),
     db.moneyTransfer.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 50 }),
     periodFinance('day'),
     lifetimeFinance(),
@@ -1328,10 +1328,23 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
   // Payment method for money-in rows: standalone collections and sale-time
   // payments both live in MoneyMovement.
   const inMethod = new Map<string, string>();
+  const outMethod = new Map<string, string>();
+  const purchaseMethod = new Map<string, string>();
+  const purchaseDirectMovements = new Map<string, { cashPaid: number; bankPaid: number }>();
   const paymentTransactionNo = new Map<string, string>();
   for (const m of ledger) {
     if (m.sourceType === 'customerPayment') inMethod.set(`p:${m.sourceId}`, m.method);
     if (m.sourceType === 'sale') inMethod.set(`s:${m.sourceId}`, m.method);
+    if (m.sourceType === 'vendorPayment') outMethod.set(m.sourceId, m.method);
+    if (m.sourceType === 'purchase') {
+      const [purchaseId, paymentOrIdx] = m.sourceId.split(':');
+      if (paymentOrIdx) purchaseMethod.set(`vp:${paymentOrIdx}`, m.method);
+      else purchaseMethod.set(`p:${purchaseId}`, m.method);
+      const entry = purchaseDirectMovements.get(purchaseId) ?? { cashPaid: 0, bankPaid: 0 };
+      if (m.method === 'cash') entry.cashPaid = round2(entry.cashPaid + m.amount);
+      else entry.bankPaid = round2(entry.bankPaid + m.amount);
+      purchaseDirectMovements.set(purchaseId, entry);
+    }
     if (m.sourceType === 'customerPayment' || m.sourceType === 'vendorPayment') paymentTransactionNo.set(m.sourceId, m.transactionNo);
   }
   // Concrete account of each money-in / money-out row, so payment history in
@@ -1354,27 +1367,63 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
   const saleSet = buildSettlement(
     sales.map(s => ({ id: s.id, partyId: s.customerId ?? '', date: s.date, total: s.total, createdAt: s.createdAt })),
     rets.filter(r => r.saleId).map(r => ({ invoiceId: r.saleId, amount: r.totalAmount, settlement: r.settlement as 'credit' | 'refund', refundAmount: r.refundAmount })),
-    customerPayments.map(p => ({ partyId: p.customerId ?? '', invoiceId: p.saleId, returnId: p.returnId, date: p.date, amount: p.amount, createdAt: p.createdAt })),
+    customerPayments.map(p => ({ partyId: p.customerId ?? '', invoiceId: p.saleId, returnId: p.returnId, date: p.date, amount: p.amount, createdAt: p.createdAt, allocationLocked: p.allocationLocked, allocations: p.allocations.map(a => ({ invoiceId: a.saleId, amount: a.amount })) })),
   );
+  const saleAllocs = buildPaymentAllocations(
+    sales.map(s => ({ id: s.id, partyId: s.customerId ?? '', date: s.date, total: s.total, createdAt: s.createdAt })),
+    rets.filter(r => r.saleId).map(r => ({ invoiceId: r.saleId, amount: r.totalAmount, settlement: r.settlement as 'credit' | 'refund', refundAmount: r.refundAmount })),
+    customerPayments.map(p => ({ id: p.id, partyId: p.customerId ?? '', invoiceId: p.saleId, returnId: p.returnId, date: p.date, amount: p.amount, createdAt: p.createdAt, allocationLocked: p.allocationLocked, allocations: p.allocations.map(a => ({ invoiceId: a.saleId, amount: a.amount })) })),
+  );
+  const salePaymentBreakdown = new Map<string, { cashPaid: number; bankPaid: number }>();
+  for (const [saleId, allocs] of saleAllocs.entries()) {
+    let cashPaid = 0;
+    let bankPaid = 0;
+    for (const alloc of allocs) {
+      const method = inMethod.get(`p:${alloc.paymentId}`) ?? inMethod.get(`s:${saleId}`) ?? 'cash';
+      if (method === 'cash') cashPaid = round2(cashPaid + alloc.amount);
+      else bankPaid = round2(bankPaid + alloc.amount);
+    }
+    salePaymentBreakdown.set(saleId, { cashPaid, bankPaid });
+  }
   const purSet = buildSettlement(
     purchases.map(p => ({ id: p.id, partyId: p.vendorId, date: p.date, total: p.total, createdAt: p.createdAt })),
     rets.filter(r => r.purchaseId).map(r => ({ invoiceId: r.purchaseId, amount: r.totalAmount, settlement: r.settlement as 'credit' | 'refund', refundAmount: r.refundAmount })),
-    vendorPayments.map(p => ({ partyId: p.vendorId, invoiceId: p.purchaseId, returnId: p.returnId, date: p.date, amount: p.amount, createdAt: p.createdAt })),
+    vendorPayments.map(p => ({ partyId: p.vendorId, invoiceId: p.purchaseId, returnId: p.returnId, date: p.date, amount: p.amount, createdAt: p.createdAt, allocationLocked: p.allocationLocked, allocations: p.allocations.map(a => ({ invoiceId: a.purchaseId, amount: a.amount })) })),
   );
+  const purAllocs = buildPaymentAllocations(
+    purchases.map(p => ({ id: p.id, partyId: p.vendorId, date: p.date, total: p.total, createdAt: p.createdAt })),
+    rets.filter(r => r.purchaseId).map(r => ({ invoiceId: r.purchaseId, amount: r.totalAmount, settlement: r.settlement as 'credit' | 'refund', refundAmount: r.refundAmount })),
+    vendorPayments.map(p => ({ id: p.id, partyId: p.vendorId, invoiceId: p.purchaseId, returnId: p.returnId, date: p.date, amount: p.amount, createdAt: p.createdAt, allocationLocked: p.allocationLocked, allocations: p.allocations.map(a => ({ invoiceId: a.purchaseId, amount: a.amount })) })),
+  );
+  const purchasePaymentBreakdown = new Map<string, { cashPaid: number; bankPaid: number }>();
+  for (const p of purchases) {
+    const direct = purchaseDirectMovements.get(p.id);
+    let cashPaid = direct?.cashPaid ?? 0;
+    let bankPaid = direct?.bankPaid ?? 0;
+    for (const alloc of purAllocs.get(p.id) ?? []) {
+      const method = outMethod.get(alloc.paymentId);
+      if (!method) continue;
+      if (method === 'cash') cashPaid = round2(cashPaid + alloc.amount);
+      else bankPaid = round2(bankPaid + alloc.amount);
+    }
+    purchasePaymentBreakdown.set(p.id, { cashPaid, bankPaid });
+  }
   res.json({
     products: products.map(productJson),
     customers: customers.map(c => ({ id: c.id, code: c.code ?? undefined, name: c.name, mobile: c.mobile, address: c.address ?? undefined, opening: c.openingDue, next: c.nextDate ?? undefined })),
     vendors: vendors.map(v => ({ id: v.id, code: v.code ?? undefined, name: v.name, mobile: v.mobile, address: v.address ?? undefined, opening: v.openingPayable, next: v.nextDate ?? undefined })),
     sales: sales.map(s => {
       const st = saleSet.get(s.id);
-      return { id: s.id, customerId: s.customerId ?? undefined, date: s.date, total: s.total, paid: st?.paid ?? s.paid, due: st?.due ?? s.due, status: st?.status ?? 'due', profit: s.profit, cogs: cogsBySale.get(s.id) ?? 0, invoiceNo: s.invoiceNo ?? undefined, createdAt: s.createdAt, items: saleLinesById.get(s.id) ?? [] };
+      const breakdown = salePaymentBreakdown.get(s.id);
+      return { id: s.id, customerId: s.customerId ?? undefined, date: s.date, total: s.total, paid: st?.paid ?? s.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? s.due, status: st?.status ?? 'due', profit: s.profit, cogs: cogsBySale.get(s.id) ?? 0, invoiceNo: s.invoiceNo ?? undefined, createdAt: s.createdAt, items: saleLinesById.get(s.id) ?? [] };
     }),
     purchases: purchases.map(p => {
       const st = purSet.get(p.id);
-      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, total: p.total, paid: st?.paid ?? p.paid, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [] };
+      const breakdown = purchasePaymentBreakdown.get(p.id);
+      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [] };
     }),
     customerPayments: customerPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), customerId: p.customerId ?? 'cash', amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, saleId: p.saleId ?? undefined, method: p.returnId ? undefined : (inMethod.get(`p:${p.id}`) ?? (p.saleId ? inMethod.get(`s:${p.saleId}`) : undefined)), accountId: p.returnId ? undefined : inAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : inAccount.get(p.id)?.accountName })),
-    vendorPayments: vendorPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), vendorId: p.vendorId, amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, purchaseId: p.purchaseId ?? undefined, accountId: p.returnId ? undefined : outAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : outAccount.get(p.id)?.accountName })),
+    vendorPayments: vendorPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), vendorId: p.vendorId, amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, purchaseId: p.purchaseId ?? undefined, method: p.returnId ? undefined : (outMethod.get(p.id) ?? purchaseMethod.get(`vp:${p.id}`) ?? (p.purchaseId ? purchaseMethod.get(`p:${p.purchaseId}`) : undefined)), accountId: p.returnId ? undefined : outAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : outAccount.get(p.id)?.accountName })),
     movements: movements.map(mv => {
       const sale = mv.refId ? sales.find(row => row.id === mv.refId) : undefined;
       const purchase = mv.refId ? purchases.find(row => row.id === mv.refId) : undefined;

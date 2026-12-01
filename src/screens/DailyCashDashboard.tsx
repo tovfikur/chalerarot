@@ -138,7 +138,7 @@ export function DailyCashDashboard({ embedded = false }: { embedded?: boolean })
       printReport(doc);
       return;
     }
-    downloadCSV(`daily_cash_${date}.csv`, csvRows.map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n'));
+    downloadCSV(`daily_cash_${date}.xlsx`, csvRows.map(row => row.map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n'));
   };
 
   const cashAccountsExist = moneyAccounts.some(account => account.type === 'cash');
@@ -146,7 +146,7 @@ export function DailyCashDashboard({ embedded = false }: { embedded?: boolean })
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
       {selected ? <Btn kind="ghost" label={label('← ফিরে যান', '← Back')} onPress={() => setSelected(null)} /> : null}
       <Title>{selectedInfo ? label(selectedInfo.bn, selectedInfo.en) : label('দৈনিক নগদ হিসাব', 'Daily Cash Dashboard')}</Title>
-      <View style={{ flexDirection: 'row', gap: 8 }}><Btn icon={icons.excel} kind="ghost" label={label('Excel ডাউনলোড (CSV)', 'Download Excel (CSV)')} onPress={() => exportReport('csv')} /><Btn icon={icons.print} kind="ghost" label={label('প্রিন্ট / PDF', 'Print / Save PDF')} onPress={() => exportReport('pdf')} /></View>
+      <View style={{ flexDirection: 'row', gap: 8 }}><Btn icon={icons.excel} kind="ghost" label={label('এক্সেল ডাউনলোড (.xlsx)', 'Download Excel (.xlsx)')} onPress={() => exportReport('csv')} /><Btn icon={icons.print} kind="ghost" label={label('প্রিন্ট / PDF', 'Print / Save PDF')} onPress={() => exportReport('pdf')} /></View>
     </View>
     <View style={{ marginBottom: 12 }}><DateField label={label('দিন নির্বাচন করুন', 'Select day')} value={date} onChange={setDate} allowPast required /></View>
     {error ? <Card><Text style={{ color: '#B91C1C' }}>{error}</Text><Btn kind="ghost" label={label('আবার চেষ্টা করুন', 'Retry')} onPress={() => { void load(); }} /></Card> : null}

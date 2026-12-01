@@ -3,6 +3,8 @@
 .npm-cache/
 node_modules/
 */node_modules/
+backend/prisma/*
+backend/prisma/seed-users.ts
 
 # Build artifacts
 dist/

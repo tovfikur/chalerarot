@@ -10,9 +10,9 @@ import { api, ApiError, type TxnPayment, type SettlementStatus, DetailItem, Recv
 import { unitDetail, fmtTime, buildInvoiceText, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription, InvData, UnitNames } from './invoice';
 import { tp, Key } from './i18n';
 import { toEnDigits, toBnDigits, parseNum, localeDigits } from './bn';
-import { printReport, printedAtStamp, downloadReportCSV, downloadReportHTML, type ReportDoc, type ReportRow } from './report';
+import { printReport, printedAtStamp, downloadReportXLSX, downloadReportHTML, type ReportDoc, type ReportRow } from './report';
 import { partyBalanceSnapshot } from './partyBalance';
-import { downloadCSV } from './stockReport';
+import { downloadXlsxRows } from './stockReport';
 import { showEntryError } from './entryDialog';
 import { EntryReportButtons } from './EntryReportButtons';
 import { TradeDashboardForm } from './screens/TradeDashboardForm';
@@ -627,8 +627,8 @@ export function Trade({ mode, editId, onEditDone }: { mode: 'sale' | 'purchase';
  * here without any extra fetch and without a reload. Desktop gets the shared
  * Odoo-style table; mobile keeps the card pattern.
  */
-type TxnProductLine = { shortCode: string; productName: string; quantity: string; rate: number; total: number; totalKg: number };
-type TxnRow = { id: string; no: string; date: string; partyId?: string; partyName: string; partyCode?: string; productNames: string[]; productCodes: string[]; productLines: TxnProductLine[]; total: number; paid: number; due: number; previousDue: number; currentDue: number; status: SettlementStatus };
+type TxnProductLine = { shortCode: string; productName: string; quantity: string; enteredQty: number; rate: number; bagRate: number; total: number; totalKg: number };
+type TxnRow = { id: string; no: string; date: string; partyId?: string; partyName: string; partyCode?: string; productNames: string[]; productCodes: string[]; productLines: TxnProductLine[]; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; previousDue: number; currentDue: number; status: SettlementStatus };
 // Canonical status label: paid (due 0) / partial (some paid, due remains) / due.
 const statusLabel = (t: (k: Key) => string, r: { due: number; status?: SettlementStatus }) => {
   const st: SettlementStatus = r.status ?? (r.due > 0 ? 'due' : 'paid');
@@ -643,11 +643,15 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
   const n = useNum(); const { kg, label: unitLabel } = useUnitLabel();
   const { isDesktop } = useBreakpoint();
   const isSale = kind === 'sale';
-  const productLines = (items: { productCode?: string; productName: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] = []): TxnProductLine[] => items.map(item => ({
-    shortCode: item.productCode ?? '', productName: item.productName,
-    quantity: `${n(item.enteredQty)} ${item.unit === 'kg' ? kg : unitLabel(item.unit as BagUnit)}`,
-    rate: item.rate, total: Math.round(item.qtyKg * item.rate * 100) / 100, totalKg: item.qtyKg,
-  }));
+  const productLines = (items: { productCode?: string; productName: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] = []): TxnProductLine[] => items.map(item => {
+    const lineTotal = Math.round(item.qtyKg * item.rate * 100) / 100;
+    const bagRate = item.enteredQty > 0 ? lineTotal / item.enteredQty : item.rate;
+    return {
+      shortCode: item.productCode ?? '', productName: item.productName,
+      quantity: `${n(item.enteredQty)} ${item.unit === 'kg' ? kg : unitLabel(item.unit as BagUnit)}`,
+      enteredQty: item.enteredQty, rate: item.rate, bagRate, total: lineTotal, totalKg: item.qtyKg,
+    };
+  });
   // List state kept here so it survives opening a document.
   const [q, setQ] = useState('');
   const [period, setPeriod] = useState<'today' | 'all'>('all');
@@ -687,8 +691,8 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
     ? customers.find(c => c.id === id)?.code
     : vendors.find(v => v.id === id)?.code) ?? '';
   const rowsAll: TxnRow[] = useMemo(() => (isSale
-    ? sales.map(s => { const snapshot = s.customerId ? partyBalanceSnapshot(cTx, s.customerId, s.id, customers.find(p => p.id === s.customerId)?.opening ?? 0) : undefined; const previousDue = snapshot?.previousDue ?? 0; return { id: s.id, no: s.invoiceNo ?? s.id, date: s.date, partyId: s.customerId, partyName: nameOf(s.customerId), partyCode: codeOf(s.customerId), productNames: (s.items ?? []).map(it => it.productName), productCodes: (s.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(s.items), total: s.total, paid: s.paid, due: s.due, previousDue, currentDue: Math.round((previousDue + s.total - s.paid) * 100) / 100, status: s.status }; })
-    : purchases.map(p => { const snapshot = partyBalanceSnapshot(vTx, p.vendorId, p.id, vendors.find(v => v.id === p.vendorId)?.opening ?? 0); const previousDue = snapshot?.previousDue ?? 0; return { id: p.id, no: p.invoiceNo ?? p.id, date: p.date, partyId: p.vendorId, partyName: nameOf(p.vendorId), partyCode: codeOf(p.vendorId), productNames: (p.items ?? []).map(it => it.productName), productCodes: (p.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(p.items), total: p.total, paid: p.paid, due: p.due, previousDue, currentDue: Math.round((previousDue + p.total - p.paid) * 100) / 100, status: p.status }; })),
+    ? sales.map(s => { const snapshot = s.customerId ? partyBalanceSnapshot(cTx, s.customerId, s.id, customers.find(p => p.id === s.customerId)?.opening ?? 0) : undefined; const previousDue = snapshot?.previousDue ?? 0; return { id: s.id, no: s.invoiceNo ?? s.id, date: s.date, partyId: s.customerId, partyName: nameOf(s.customerId), partyCode: codeOf(s.customerId), productNames: (s.items ?? []).map(it => it.productName), productCodes: (s.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(s.items), total: s.total, paid: s.paid, cashPaid: s.cashPaid, bankPaid: s.bankPaid, due: s.due, previousDue, currentDue: Math.round((previousDue + s.total - s.paid) * 100) / 100, status: s.status }; })
+    : purchases.map(p => { const snapshot = partyBalanceSnapshot(vTx, p.vendorId, p.id, vendors.find(v => v.id === p.vendorId)?.opening ?? 0); const previousDue = snapshot?.previousDue ?? 0; return { id: p.id, no: p.invoiceNo ?? p.id, date: p.date, partyId: p.vendorId, partyName: nameOf(p.vendorId), partyCode: codeOf(p.vendorId), productNames: (p.items ?? []).map(it => it.productName), productCodes: (p.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(p.items), total: p.total, paid: p.paid, cashPaid: p.cashPaid, bankPaid: p.bankPaid, due: p.due, previousDue, currentDue: Math.round((previousDue + p.total - p.paid) * 100) / 100, status: p.status }; })),
   // Newest first by default: a transaction just completed is the first row.
   [sales, purchases, customers, vendors, cTx, vTx, isSale, t]);
 
@@ -759,26 +763,54 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
   );
   const sums = rows.reduce((s, r) => ({ total: s.total + r.total, paid: s.paid + r.paid, due: s.due + r.due }), { total: 0, paid: 0, due: 0 });
   const dateRangeLabel = `${fromFilter || tx('শুরু থেকে', 'Beginning')} – ${toFilter || tx('আজ পর্যন্ত', 'Today')}`;
-  const exportHeaders = [
-    isSale ? tx('ગ્રাহક কোড', 'Customer code') : tx('সরবরাহকারী কোড', 'Supplier code'),
-    isSale ? tx('গ্রাহক', 'Customer') : tx('সরবরাহকারী', 'Supplier'), tx('মেমো / ইনভয়েস', 'Memo / Invoice'), t('date'),
-    tx('শর্ট কোড', 'Short Code'), tx('পণ্যের নাম', 'Product Name'), tx('পরিমাণ', 'Quantity'), tx('দর', 'Rate'),
-    t('total'), tx('মোট কেজি', 'Total KG'), t('paid'), t('due'), t('status'),
-  ];
+  const exportHeaders = isSale
+    ? [
+      tx('তারিখ', 'Date'), tx('বিক্রয় মেমো নং', 'Sales Memo No'), tx('কাস্টমার কোড', 'Customer Code'), tx('কাস্টমারের নাম', 'Customer Name'),
+      tx('মোবাইল নম্বর', 'Mobile Number'), tx('ঠিকানা', 'Address'), tx('পণ্য কোড', 'Product Code'), tx('পণ্যের নাম', 'Product Name'),
+      tx('পরিমাণ', 'Quantity'), tx('মোট কেজি', 'Total KG'), tx('বস্তার দর', 'Bag Rate'), tx('মোট', 'Total'),
+      tx('ক্যাশ পরিশোধিত', 'Cash Paid'), tx('ব্যাংক পরিশোধিত', 'Bank Paid'), tx('বাকি', 'Due'), tx('অবস্থা', 'Status'),
+    ]
+    : [
+      tx('তারিখ', 'Date'), tx('ক্রয় মেমো নং', 'Purchase Memo No'), tx('সরবরাহকারী কোড', 'Supplier Code'), tx('সরবরাহকারী নাম', 'Supplier Name'),
+      tx('মোবাইল নম্বর', 'Mobile Number'), tx('ঠিকানা', 'Address'), tx('পণ্য কোড', 'Product Code'), tx('পণ্যের নাম', 'Product Name'),
+      tx('পরিমাণ', 'Quantity'), tx('মোট কেজি', 'Total KG'), tx('বস্তার দর', 'Bag Rate'), tx('মোট', 'Total'),
+      tx('ক্যাশ পরিশোধিত', 'Cash Paid'), tx('ব্যাংক পরিশোধিত', 'Bank Paid'), tx('বাকি', 'Due'), tx('অবস্থা', 'Status'),
+    ];
   const exportRows = rows.flatMap(r => {
-    const invoiceLines = r.productLines.length ? r.productLines : [{ shortCode: '', productName: '', quantity: '', rate: 0, total: r.total, totalKg: 0 }];
-    return invoiceLines.map((line, index) => [r.partyCode ?? '', r.partyName, r.no, fd(r.date), line.shortCode, line.productName, line.quantity, mr(line.rate), m(line.total), n(line.totalKg), index === 0 ? m(r.paid) : '', index === 0 ? m(r.due) : '', index === 0 ? statusLabel(t, r) : '']);
+    const invoiceLines = r.productLines.length ? r.productLines : [{ shortCode: '', productName: '', quantity: '', enteredQty: 0, rate: 0, bagRate: 0, total: r.total, totalKg: 0 }];
+    const party = isSale ? customers.find(c => c.id === r.partyId) : vendors.find(v => v.id === r.partyId);
+    const directPayments = (isSale ? cTx : vTx).filter(txItem => txItem.kind === 'payment' && (isSale ? txItem.saleId === r.id : txItem.purchaseId === r.id));
+    const cashPaid = r.cashPaid ?? directPayments.filter(txItem => (txItem.method ?? 'cash') === 'cash').reduce((sum, txItem) => sum + txItem.amount, 0);
+    const bankPaid = r.bankPaid ?? directPayments.filter(txItem => txItem.method && txItem.method !== 'cash').reduce((sum, txItem) => sum + txItem.amount, 0);
+    return invoiceLines.map((line, index) => [
+      fd(r.date), r.no, r.partyCode ?? '', r.partyName, party?.mobile ?? '', party?.address ?? '',
+      line.shortCode, line.productName, n(line.enteredQty), n(line.totalKg), mr(line.bagRate), m(line.total),
+      index === 0 ? m(cashPaid) : '', index === 0 ? m(bankPaid) : '', index === 0 ? m(r.due) : '', index === 0 ? statusLabel(t, r) : '',
+    ]);
   });
   const exportExcel = () => {
-    const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
-    const csv = [exportHeaders.map(cell).join(','), ...exportRows.map(row => row.map(cell).join(',')), ['', '', '', '', '', tx('ফিল্টার করা মোট', 'Filtered totals'), '', '', m(sums.total), '', m(sums.paid), m(sums.due), ''].map(cell).join(',')].join('\r\n');
-    const filename = `${isSale ? 'sales' : 'purchases'}_${fromFilter || 'all'}_${toFilter || todayDate}.csv`;
-    if (!downloadCSV(filename, '\uFEFF' + csv)) Alert.alert(isSale ? tx('বিক্রয় প্রতিবেদন', 'Sales report') : tx('ক্রয় প্রতিবেদন', 'Purchase report'), tx('এক্সেল উপযোগী CSV ফাইল তৈরি করা যায়নি।', 'Could not create the Excel compatible CSV file.'));
+    const filename = `${isSale ? 'sales' : 'purchases'}_${fromFilter || 'all'}_${toFilter || todayDate}.xlsx`;
+    const reportRows: ReportRow[] = exportRows.map(cells => ({ label: String(cells[1] ?? ''), right: String(cells[11] ?? ''), cells: cells.map(String) }));
+    const doc: ReportDoc = {
+      language: lang, landscape: true, shop: business.name,
+      title: isSale ? tx('বিক্রয় প্রতিবেদন', 'Sales report') : tx('ক্রয় প্রতিবেদন', 'Purchase report'),
+      period: dateRangeLabel,
+      sections: [{ title: isSale ? tx('বিক্রয়', 'Sales') : tx('ক্রয়', 'Purchases'), columns: exportHeaders, rightAlignColumns: [9, 10, 11, 12, 13, 14], rows: reportRows }],
+      printedAt: printedAtStamp(lang), printLabel: t('print'),
+    };
+    if (!downloadReportXLSX(doc, filename)) {
+      Alert.alert(isSale ? tx('বিক্রয় প্রতিবেদন', 'Sales report') : tx('ক্রয় প্রতিবেদন', 'Purchase report'), tx('এক্সেল (.xlsx) ফাইল তৈরি করা যায়নি।', 'Could not create the Excel (.xlsx) file.'));
+    }
   };
   const exportPdf = () => {
-    const lines: ReportRow[] = rows.flatMap(r => {
-      const invoiceLines = r.productLines.length ? r.productLines : [{ shortCode: '', productName: '', quantity: '', rate: 0, total: r.total, totalKg: 0 }];
-      return invoiceLines.map((line, index) => ({ label: r.no, right: m(line.total), neg: index === 0 && r.due > 0, cells: [r.partyCode ?? '', r.partyName, r.no, fd(r.date), line.shortCode, line.productName, line.quantity, mr(line.rate), m(line.total), n(line.totalKg), index === 0 ? m(r.paid) : '', index === 0 ? m(r.due) : '', index === 0 ? statusLabel(t, r) : ''] }));
+    const lines: ReportRow[] = exportRows.map((cells, rowIdx) => {
+      const dueStr = String(cells[14] ?? '');
+      return {
+        label: String(cells[1] ?? rowIdx),
+        right: String(cells[11] ?? ''),
+        neg: Boolean(dueStr && dueStr !== m(0)),
+        cells: cells.map(String),
+      };
     });
     const doc: ReportDoc = {
       language: lang, landscape: true, shop: business.name,
@@ -790,7 +822,7 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
         { label: isSale ? t('customer') : t('vendor'), value: partyNameQuery || tx('সব', 'All') },
         { label: isSale ? tx('গ্রাহক কোড', 'Customer code') : tx('সরবরাহকারী কোড', 'Supplier code'), value: partyCodeQuery || tx('সব', 'All') },
       ],
-      sections: [{ title: tx('ফিল্টার করা লেনদেন', 'Filtered transactions'), columns: exportHeaders, rightAlignColumns: [7, 8, 9, 10, 11], rows: lines }],
+      sections: [{ title: tx('ফিল্টার করা লেনদেন', 'Filtered transactions'), columns: exportHeaders, rightAlignColumns: [9, 10, 11, 12, 13, 14], rows: lines }],
       total: { label: tx('মোট / পরিশোধিত / বাকি', 'Total / Paid / Due'), value: `${m(sums.total)} / ${m(sums.paid)} / ${m(sums.due)}` },
       printedAt: printedAtStamp(lang), printLabel: lang === 'bn' ? 'প্রিন্ট / PDF হিসেবে সংরক্ষণ' : 'Print / Save as PDF',
     };
@@ -811,7 +843,7 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
           <Title>{lang === 'bn' ? 'বিস্তারিত ফিল্টার' : 'Detailed filters'}</Title>
           <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-            <Btn kind="ghost" icon={icons.excel} label={lang === 'bn' ? 'এক্সেল / CSV' : 'Excel / CSV'} onPress={exportExcel} />
+            <Btn kind="ghost" icon={icons.excel} label={lang === 'bn' ? 'এক্সেল (.xlsx)' : 'Excel (.xlsx)'} onPress={exportExcel} />
             <Btn kind="ghost" icon={icons.print} label="PDF" onPress={exportPdf} />
             <Btn kind="ghost" label={lang === 'bn' ? 'ফিল্টার মুছুন' : 'Clear filters'} onPress={() => { setDateFrom(''); setDateTo(''); setProductQuery(''); setMemoQuery(''); setPartyNameQuery(''); setPartyCodeQuery(''); setQ(''); setPeriod('all'); setStatus('all'); }} />
           </View>
@@ -1759,17 +1791,62 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
     && (!reportPartyName.trim() || (parties.find(p => p.id === x.partyId)?.name ?? '').toLocaleLowerCase().startsWith(reportPartyName.trim().toLocaleLowerCase()))
     && (!reportPartyCode.trim() || (parties.find(p => p.id === x.partyId)?.code ?? '').toLocaleLowerCase().startsWith(reportPartyCode.trim().toLocaleLowerCase())))
     .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
+  const paymentColumns = isC
+    ? [
+      lang === 'bn' ? 'লেনদেন আইডি' : 'Transaction ID',
+      lang === 'bn' ? 'তারিখ' : 'Date',
+      lang === 'bn' ? 'কাস্টমার কোড' : 'Customer Code',
+      lang === 'bn' ? 'কাস্টমার নাম' : 'Customer Name',
+      lang === 'bn' ? 'মোবাইল নম্বর' : 'Mobile Number',
+      lang === 'bn' ? 'ঠিকানা' : 'Address',
+      lang === 'bn' ? 'মোট বিক্রি' : 'Total Sales',
+      lang === 'bn' ? 'ক্যাশ পরিশোধিত' : 'Cash Paid',
+      lang === 'bn' ? 'ব্যাংক পরিশোধিত' : 'Bank Paid',
+      lang === 'bn' ? 'মোট পরিশোধ' : 'Total Paid',
+      lang === 'bn' ? 'বর্তমান বাকি' : 'Current Due',
+      lang === 'bn' ? 'নোট (ঐচ্ছিক)' : 'Note (Optional)',
+    ]
+    : [
+      lang === 'bn' ? 'লেনদেন আইডি' : 'Transaction ID',
+      lang === 'bn' ? 'তারিখ' : 'Date',
+      lang === 'bn' ? 'সরবরাহকারী কোড' : 'Supplier Code',
+      lang === 'bn' ? 'সরবরাহকারী নাম' : 'Supplier Name',
+      lang === 'bn' ? 'মোবাইল নম্বর' : 'Mobile Number',
+      lang === 'bn' ? 'ঠিকানা' : 'Address',
+      lang === 'bn' ? 'মোট ক্রয়' : 'Total Purchase',
+      lang === 'bn' ? 'ক্যাশ পরিশোধিত' : 'Cash Paid',
+      lang === 'bn' ? 'ব্যাংক পরিশোধিত' : 'Bank Paid',
+      lang === 'bn' ? 'মোট পরিশোধ' : 'Total Paid',
+      lang === 'bn' ? 'বর্তমান দেনা' : 'Current Payable',
+      lang === 'bn' ? 'নোট (ঐচ্ছিক)' : 'Note (Optional)',
+    ];
   const reportRows: ReportRow[] = reportPayments.map(tx => {
     const txParty = parties.find(p => p.id === tx.partyId);
     const snapshot = txParty ? partyBalanceSnapshot(isC ? cTx : vTx, txParty.id, tx.id, txParty.opening) : undefined;
+    const stats = txParty ? bal(isC ? 'c' : 'v', txParty.id) : { total: 0, paid: 0, balance: 0 };
+    const isCash = (tx.method ?? 'cash') === 'cash';
     return {
-      label: tx.transactionNo ? `${tx.transactionNo} · ${txParty?.name ?? ''}` : (txParty?.name ?? ''),
-      sub: [fd(tx.date), txParty?.code ? `${lang === 'bn' ? 'কোড' : 'Code'} ${txParty.code}` : '', tx.account ?? '', tx.note ?? ''].filter(Boolean).join(' · '),
-      right: `${lang === 'bn' ? 'আগের বাকি' : 'Previous due'} ${m(snapshot?.previousDue ?? 0)} · ${lang === 'bn' ? 'পরিমাণ' : 'Amount'} ${m(tx.amount)} · ${lang === 'bn' ? (isC ? 'বর্তমান বাকি' : 'বর্তমান পাওনা') : (isC ? 'Current due' : 'Current payable')} ${m(snapshot?.currentDue ?? 0)}`,
+      label: tx.transactionNo ?? tx.ref ?? tx.id,
+      right: m(tx.amount),
+      cells: [
+        tx.transactionNo ?? tx.ref ?? tx.id,
+        fd(tx.date),
+        txParty?.code ?? '',
+        txParty?.name ?? '',
+        txParty?.mobile ?? '',
+        txParty?.address ?? '',
+        m(stats.total),
+        m(isCash ? tx.amount : 0),
+        m(isCash ? 0 : tx.amount),
+        m(tx.amount),
+        m(snapshot?.currentDue ?? stats.balance),
+        tx.note ?? '',
+      ],
     };
   });
   const paymentReportDoc: ReportDoc = {
     language: lang,
+    landscape: true,
     shop: business.name,
     title: lang === 'bn' ? (isC ? 'কালেকশন রিপোর্ট' : 'পেমেন্ট রিপোর্ট') : (isC ? 'Collection report' : 'Payment report'),
     period: reportFrom || reportTo ? `${reportFrom ? fd(reportFrom) : (lang === 'bn' ? 'শুরু থেকে' : 'Beginning')} – ${reportTo ? fd(reportTo) : (lang === 'bn' ? 'আজ পর্যন্ত' : 'Today')}` : (lang === 'bn' ? 'সব তারিখ' : 'All dates'),
@@ -1777,7 +1854,7 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
       { label: lang === 'bn' ? (isC ? 'কাস্টমারের নাম' : 'সাপ্লায়ারের নাম') : (isC ? 'Customer name' : 'Supplier name'), value: reportPartyName || (lang === 'bn' ? 'সব' : 'All') },
       { label: lang === 'bn' ? (isC ? 'কাস্টমার কোড' : 'সাপ্লায়ার কোড') : (isC ? 'Customer code' : 'Supplier code'), value: reportPartyCode || (lang === 'bn' ? 'সব' : 'All') },
     ],
-    sections: [{ title: lang === 'bn' ? 'লেনদেন' : 'Transactions', rows: reportRows }],
+    sections: [{ title: lang === 'bn' ? (isC ? 'গ্রাহক আদায়' : 'সরবরাহকারী পরিশোধ') : (isC ? 'Customer collections' : 'Supplier payments'), columns: paymentColumns, rightAlignColumns: [6, 7, 8, 9, 10], rows: reportRows }],
     total: { label: lang === 'bn' ? 'মোট' : 'Total', value: m(reportPayments.reduce((sum, tx) => sum + tx.amount, 0)) },
     printedAt: printedAtStamp(lang),
     printLabel: lang === 'bn' ? 'প্রিন্ট / PDF সংরক্ষণ' : 'Print / Save PDF',
@@ -1786,7 +1863,7 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
     if (!printReport(paymentReportDoc)) Alert.alert(lang === 'bn' ? 'রিপোর্ট খোলা যায়নি' : 'Could not open report');
   };
   const exportPaymentReportExcel = () => {
-    downloadReportCSV(paymentReportDoc, `${isC ? 'collection' : 'payment'}_report_${today()}.csv`);
+    downloadReportXLSX(paymentReportDoc, `${isC ? 'collection' : 'payment'}_report_${today()}.xlsx`);
   };
   const printPartyPaymentReceipt = (receipt: CollectionReceiptData) => {
     const rows: ReportRow[] = receipt.payments.map(payment => ({
@@ -1918,7 +1995,7 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
             <Muted>{lang === 'bn' ? `${reportPayments.length}টি লেনদেন মিলে গেছে` : `${reportPayments.length} matching transactions`}</Muted>
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
               <View style={{ flex: 1 }}><Btn kind="ghost" icon={icons.print} label={lang === 'bn' ? 'PDF ডাউনলোড' : 'Download PDF'} onPress={() => { setReportFilterOpen(false); exportPaymentReportPDF(); }} /></View>
-              <View style={{ flex: 1 }}><Btn kind="ghost" icon={icons.excel} label={lang === 'bn' ? 'Excel ডাউনলোড' : 'Download Excel'} onPress={() => { setReportFilterOpen(false); exportPaymentReportExcel(); }} /></View>
+              <View style={{ flex: 1 }}><Btn kind="ghost" icon={icons.excel} label={lang === 'bn' ? 'এক্সেল ডাউনলোড (.xlsx)' : 'Download Excel (.xlsx)'} onPress={() => { setReportFilterOpen(false); exportPaymentReportExcel(); }} /></View>
             </View>
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
               <View style={{ flex: 1 }}><Btn kind="ghost" label={lang === 'bn' ? 'ফিল্টার মুছুন' : 'Clear filters'} onPress={() => { setReportFrom(''); setReportTo(''); setReportPartyName(''); setReportPartyCode(''); }} /></View>
@@ -2752,8 +2829,36 @@ export function MoneyEntry({ direction, onClose, onSaved }: { direction: 'in' | 
   useEffect(() => { api.moneyMovements().then(setHistory).catch(() => {}); }, []);
   const historyRows = history.filter(row => row.sourceType === (direction === 'in' ? 'deposit' : 'withdrawal')).slice(0, 30);
   const entryTitle = direction === 'in' ? label('জমা রেজিস্টার', 'Deposit register') : label('উত্তোলন রেজিস্টার', 'Withdrawal register');
-  const reportDoc: ReportDoc = { language: lang, shop: business.name, title: entryTitle, period: label('সাম্প্রতিক এন্ট্রি', 'Recent entries'),
-    sections: [{ title: entryTitle, rows: historyRows.map(row => ({ label: row.transactionNo, sub: `${fd(row.date)} · ${row.moneyAccount?.name ?? ''}${row.note ? ` · ${row.note}` : ''}`, right: m(row.amount), neg: direction === 'out' })) }],
+  const moneyEntryColumns = [
+    label('লেনদেন আইডি', 'Transaction ID'),
+    label('তারিখ', 'Date'),
+    label('বিবরণ', 'Description'),
+    label('বিস্তারিত', 'Details'),
+    label('ক্যাশ পরিমাণ', 'Cash Amount'),
+    label('ব্যাংক পরিমাণ', 'Bank Amount'),
+  ];
+  const reportDoc: ReportDoc = { language: lang, landscape: true, shop: business.name, title: entryTitle, period: label('সাম্প্রতিক এন্ট্রি', 'Recent entries'),
+    sections: [{
+      title: direction === 'in' ? label('জমা', 'Deposits') : label('উত্তোলন', 'Withdrawals'),
+      columns: moneyEntryColumns,
+      rightAlignColumns: [4, 5],
+      rows: historyRows.map(row => {
+        const isCash = (row.moneyAccount?.type ?? row.method ?? 'cash') === 'cash';
+        return {
+          label: row.transactionNo,
+          right: m(row.amount),
+          neg: direction === 'out',
+          cells: [
+            row.transactionNo,
+            fd(row.date),
+            row.moneyAccount?.name ?? '',
+            row.note ?? '',
+            m(isCash ? row.amount : 0),
+            m(isCash ? 0 : row.amount),
+          ],
+        };
+      }),
+    }],
     total: { label: label('মোট', 'Total'), value: m(historyRows.reduce((sum, row) => sum + row.amount, 0)), neg: direction === 'out' },
     printedAt: printedAtStamp(lang), printLabel: label('প্রিন্ট', 'Print') };
   const submit = async () => {
@@ -2799,7 +2904,7 @@ export function MoneyEntry({ direction, onClose, onSaved }: { direction: 'in' | 
     </Card>
     <Card>
       <SectionHead icon={direction === 'in' ? icons.moneyIn : icons.moneyOut}>{entryTitle}</SectionHead>
-      <EntryReportButtons doc={reportDoc} filename={`${direction === 'in' ? 'deposit' : 'withdrawal'}_register_${today()}.csv`} />
+      <EntryReportButtons doc={reportDoc} filename={`${direction === 'in' ? 'deposit' : 'withdrawal'}_register_${today()}.xlsx`} />
       {historyRows.length ? historyRows.map(row => <Row key={row.id} left={row.transactionNo} sub={`${fd(row.date)} · ${row.moneyAccount?.name ?? ''}${row.note ? ` · ${row.note}` : ''}`} right={m(row.amount)} neg={direction === 'out'} />) : <Empty />}
     </Card>
   </DetailShell>;

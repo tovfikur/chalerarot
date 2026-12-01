@@ -1,4 +1,5 @@
 import { toBnDigits } from './bn';
+import { downloadXlsx, type XlsxRow } from './xlsx';
 
 /**
  * One report model drives the on-screen detail, the preview window and the
@@ -35,32 +36,42 @@ export type ReportDoc = {
   closeLabel?: string;
 };
 
-export function downloadReportCSV(d: ReportDoc, filename: string): boolean {
-  if (typeof document === 'undefined') return false;
-  const cell = (value: string) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+export function downloadReportXLSX(d: ReportDoc, filename: string): boolean {
   const headings = d.language === 'bn'
     ? ['বিবরণ', 'বিস্তারিত', 'পরিমাণ']
     : ['Description', 'Details', 'Amount'];
-  const rows: string[] = [[d.shop, d.title, d.period].map(cell).join(',')];
-  for (const meta of d.meta ?? []) rows.push([meta.label, meta.value].map(cell).join(','));
-  for (const section of d.sections) {
-    if (section.title) rows.push('', cell(section.title));
-    rows.push((section.columns ?? headings).map(cell).join(','));
-    for (const row of section.rows) rows.push((row.cells ?? [row.label, row.sub ?? '', row.right]).map(cell).join(','));
+  const headerLine = [d.shop, d.title].filter(Boolean).join(' — ');
+  const rows: XlsxRow[] = [
+    { cells: [headerLine], kind: 'title', mergeFullRow: true },
+  ];
+  if (d.period) {
+    rows.push({ cells: [d.period], kind: 'subtitle', mergeFullRow: true });
   }
-  if (d.total) rows.push('', [cell(d.total.label), '', cell(d.total.value)].join(','));
-  try {
-    const blob = new Blob(['\uFEFF' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
-  } catch { return false; }
+  for (const meta of d.meta ?? []) {
+    rows.push({ cells: [`${meta.label}: ${meta.value}`], kind: 'meta', mergeFullRow: true });
+  }
+  for (const section of d.sections) {
+    rows.push({ cells: [] });
+    if (section.title) {
+      rows.push({ cells: [section.title], kind: 'section', mergeFullRow: true });
+    }
+    rows.push({ cells: section.columns ?? headings, kind: 'header' });
+    for (const row of section.rows) {
+      rows.push({
+        cells: row.cells ?? [row.label, row.sub ?? '', row.right],
+        kind: row.bold ? 'total' : 'data',
+      });
+    }
+  }
+  if (d.total) {
+    rows.push({ cells: [] });
+    rows.push({ cells: [d.total.label, '', d.total.value], kind: 'total' });
+  }
+  return downloadXlsx(filename, [{ name: d.title || 'Report', rows }]);
+}
+
+export function downloadReportCSV(d: ReportDoc, filename: string): boolean {
+  return downloadReportXLSX(d, filename);
 }
 
 /** Download a self-contained, printable HTML copy of a report or receipt. */

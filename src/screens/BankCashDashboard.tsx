@@ -153,7 +153,7 @@ export function BankCashDashboard() {
     }
     const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
     const csv = result.csvRows.map(row => row.map(cell).join(',')).join('\r\n');
-    downloadCSV(`bank_cash_ledger_${bankReportFrom || 'all'}_${bankReportTo || today()}.csv`, csv);
+    downloadCSV(`bank_cash_ledger_${bankReportFrom || 'all'}_${bankReportTo || today()}.xlsx`, csv);
   };
   if (detail) return <AccountPage key={detail} id={detail} onBack={() => openAccount(null)} />;
   return <Screen>
@@ -221,7 +221,7 @@ export function BankCashDashboard() {
               <Text style={{ color: '#64748B', fontSize: 12, marginTop: 8 }}>{label('The report includes each account’s opening balance, transactions with debit and credit amounts, a running balance, and closing balance.', 'রিপোর্টে প্রতিটি অ্যাকাউন্টের প্রারম্ভিক ব্যালেন্স, ডেবিট-ক্রেডিটসহ লেনদেন, প্রতিটি লাইনের চলতি ব্যালেন্স এবং সমাপনী ব্যালেন্স থাকবে।')}</Text>
             </Card>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              <Btn icon={icons.excel} label={bankReportBusy ? label('Preparing…', 'তৈরি হচ্ছে…') : label('Download Excel (CSV)', 'এক্সেল ডাউনলোড (CSV)')} onPress={() => { void exportBankReport('csv'); }} />
+              <Btn icon={icons.excel} label={bankReportBusy ? label('Preparing…', 'তৈরি হচ্ছে…') : label('Download Excel (.xlsx)', 'এক্সেল ডাউনলোড (.xlsx)')} onPress={() => { void exportBankReport('csv'); }} />
               <Btn kind="ghost" icon={icons.print} label={label('Print / Save PDF', 'প্রিন্ট / PDF সংরক্ষণ')} onPress={() => { void exportBankReport('pdf'); }} />
             </View>
           </ScrollView>

@@ -1,6 +1,7 @@
 import { toBnDigits } from './bn';
 import { Platform } from 'react-native';
 import { Lang } from './i18n';
+import { downloadXlsx, parseCsvRows, type XlsxRow } from './xlsx';
 
 const englishReport = (html: string, lang: Lang, preservedValues: unknown[] = []) => {
   if (lang !== 'en') return html;
@@ -78,24 +79,35 @@ export const movementTypeLabel = (type: string, lang: Lang = 'bn'): string => {
   }
 };
 
+export function downloadXlsxRows(
+  filename: string,
+  headers: string[],
+  dataRows: (string | number | null | undefined)[][],
+  sheetName = 'Report',
+  footerRow?: (string | number | null | undefined)[],
+): boolean {
+  const rows: XlsxRow[] = [
+    { cells: headers, kind: 'header' },
+    ...dataRows.map(cells => ({ cells, kind: 'data' as const })),
+  ];
+  if (footerRow) rows.push({ cells: footerRow, kind: 'total' });
+  return downloadXlsx(filename, [{ name: sheetName, rows }]);
+}
+
 export function downloadCSV(filename: string, csvContent: string): boolean {
-  if (typeof document === 'undefined') return false;
-  try {
-    const BOM = '\uFEFF';
-    const blob = new Blob([BOM + csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
-  } catch (err) {
-    console.error('CSV download error:', err);
-    return false;
-  }
+  const parsed = parseCsvRows(csvContent);
+  const rows: XlsxRow[] = parsed.map((cells, index) => {
+    const nonEmpty = cells.filter(c => c.trim().length > 0).length;
+    if (nonEmpty === 0) return { cells: [] };
+    if (index === 0 && nonEmpty === 1) return { cells, kind: 'title' };
+    if (index === 0) return { cells, kind: 'header' };
+    // Detect table header row after a blank row (e.g. stock/audit reports)
+    const prevEmpty = index > 0 && parsed[index - 1].every(c => !c.trim());
+    if (prevEmpty && nonEmpty > 2) return { cells, kind: 'header' };
+    return { cells, kind: 'data' };
+  });
+  const sheetName = filename.replace(/\.(csv|xlsx)$/i, '').slice(0, 31) || 'Report';
+  return downloadXlsx(filename, [{ name: sheetName, rows }]);
 }
 
 export function exportStockExcel({
@@ -177,7 +189,7 @@ export function exportStockExcel({
       Math.round(totalValuation),
     ].map(escapeCsv).join(','));
 
-    return downloadCSV(`chaler_stock_${dateStr}.csv`, englishReport(lines.join('\r\n'), lang, items.flatMap(it => [it.code, it.name])));
+    return downloadCSV(`chaler_stock_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, items.flatMap(it => [it.code, it.name])));
   } else {
     const lines: string[] = [
       ['চালের আড়ৎ - স্টক মুভমেন্ট বিবরণী'].map(escapeCsv).join(','),
@@ -196,7 +208,7 @@ export function exportStockExcel({
       ].map(escapeCsv).join(','));
     });
 
-    return downloadCSV(`chaler_stock_movements_${dateStr}.csv`, englishReport(lines.join('\r\n'), lang, movements.map(mv => mv.productName)));
+    return downloadCSV(`chaler_stock_movements_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, movements.map(mv => mv.productName)));
   }
 }
 
@@ -698,7 +710,7 @@ export function exportAuditExcel({
   ].map(escapeCsv).join(','));
 
   const preserved = auditRows.flatMap(row => [row.code, row.name, row.reason]);
-  return downloadCSV(`stock_audit_${dateStr}.csv`, englishReport(lines.join('\r\n'), lang, preserved));
+  return downloadCSV(`stock_audit_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, preserved));
 }
 
 export function buildAuditReportHTML({

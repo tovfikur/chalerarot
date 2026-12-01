@@ -419,7 +419,7 @@ export function ExpenseDashboard(_props: ExpenseDashboardProps) {
       [tx('তারিখ', 'Date'), tx('খাত', 'Category'), tx('হিসাবের ধরন', 'Treatment'), tx('অ্যাকাউন্ট', 'Account'), tx('বিবরণ', 'Description'), tx('পরিমাণ', 'Amount')].map(cell).join(','),
       ...filtered.map(e => [e.date, catLabel(e), e.capitalized ? tx('মজুদের মূল্যে যোগ', 'Capitalized into inventory') : tx('পরিচালন খরচ', 'Operating expense'), accountName(e.accountId), e.note ?? '', e.amount].map(cell).join(',')),
     ].join('\r\n');
-    downloadCSV(`expense_report_${today()}.csv`, csv);
+    downloadCSV(`expense_report_${today()}.xlsx`, csv);
   };
 
   if (categoryManageOpen) {
