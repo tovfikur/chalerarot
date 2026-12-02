@@ -64,8 +64,12 @@ export function downloadReportXLSX(d: ReportDoc, filename: string): boolean {
     }
   }
   if (d.total) {
+    const maxCols = Math.max(3, ...d.sections.map(s => (s.columns ?? headings).length));
+    const totalCells = Array(maxCols).fill('');
+    totalCells[0] = d.total.label;
+    totalCells[maxCols - 1] = d.total.value;
     rows.push({ cells: [] });
-    rows.push({ cells: [d.total.label, '', d.total.value], kind: 'total' });
+    rows.push({ cells: totalCells, kind: 'total' });
   }
   return downloadXlsx(filename, [{ name: d.title || 'Report', rows }]);
 }

@@ -47,7 +47,7 @@ export interface Service {
   transferMoney(a: { fromId: string; toId: string; amount: number; date?: string; note?: string }): Promise<MoneyTransfer>;
 }
 
-export type ReturnSum = { id: string; kind: 'sale' | 'purchase'; date: string; amount: number; profit: number; returnNo?: string };
+export type ReturnSum = import('./api').ReturnSummary;
 
 type Ctx = Service & {
   business: import('./api').BusinessSettings;

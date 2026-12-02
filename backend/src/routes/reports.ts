@@ -375,6 +375,7 @@ async function deriveJournalRows(from: string, to: string) {
   const rows: { date: string; reference: string; account: string; accountId?: string; description: string; debit: number; credit: number; journalNo: string; sequence: number; entryId?: string; editable?: boolean; sourceType?: string; sourceId?: string | null; sourceRef?: string | null }[] = [];
   const add = (date: string, reference: string, account: string, description: string, debit: number, credit: number) => {
     if (date < from || date > to) return;
+    if (Math.round(debit * 100) === 0 && Math.round(credit * 100) === 0) return;
     rows.push({ date, reference, account, description, debit: +debit.toFixed(2), credit: +credit.toFixed(2), journalNo: '', sequence: 0 });
   };
   for (const a of accounts) {
@@ -577,6 +578,7 @@ export async function reconcileAutomaticJournalEntries() {
     for (const [sourceId, lines] of entries) {
       const debit = lines.reduce((sum, line) => sum + Math.round(line.debit * 100), 0);
       const credit = lines.reduce((sum, line) => sum + Math.round(line.credit * 100), 0);
+      if (debit === 0 && credit === 0) continue;
       if (debit <= 0 || debit !== credit) throw new Error(`Automatic journal is unbalanced: ${sourceId}`);
       const journalLines = lines.map(line => {
         const account = byName.get(line.account) ?? byCode.get(ledgerAccountCode(line.account));

@@ -1300,10 +1300,10 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     db.vendorPayment.findMany({ where: { active: true }, include: { allocations: { select: { purchaseId: true, amount: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     db.stockMovement.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 500, include: { product: { select: { name: true, mediumBagKg: true } } } }),
     db.expense.findMany({ where: { deletedAt: null }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
-    db.productReturn.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
+    db.productReturn.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], include: { items: { select: { productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, amount: true, note: true, product: { select: { name: true, code: true } } } } } }),
     moneyBalances(),
     accountBalances(),
-    db.moneyMovement.findMany({ where: { active: true, sourceType: { in: ['expense', 'sale', 'customerPayment', 'vendorPayment', 'purchase'] } }, select: { sourceId: true, sourceType: true, method: true, moneyAccountId: true, transactionNo: true, amount: true } }),
+    db.moneyMovement.findMany({ where: { active: true, sourceType: { in: ['expense', 'sale', 'customerPayment', 'vendorPayment', 'purchase', 'saleReturn', 'purchaseReturn'] } }, select: { sourceId: true, sourceType: true, method: true, moneyAccountId: true, transactionNo: true, amount: true } }),
     db.moneyTransfer.findMany({ orderBy: [{ date: 'desc' }, { createdAt: 'desc' }], take: 50 }),
     periodFinance('day'),
     lifetimeFinance(),
@@ -1331,11 +1331,18 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
   const outMethod = new Map<string, string>();
   const purchaseMethod = new Map<string, string>();
   const purchaseDirectMovements = new Map<string, { cashPaid: number; bankPaid: number }>();
+  const returnRefundMovements = new Map<string, { cashPaid: number; bankPaid: number }>();
   const paymentTransactionNo = new Map<string, string>();
   for (const m of ledger) {
     if (m.sourceType === 'customerPayment') inMethod.set(`p:${m.sourceId}`, m.method);
     if (m.sourceType === 'sale') inMethod.set(`s:${m.sourceId}`, m.method);
     if (m.sourceType === 'vendorPayment') outMethod.set(m.sourceId, m.method);
+    if (m.sourceType === 'saleReturn' || m.sourceType === 'purchaseReturn') {
+      const entry = returnRefundMovements.get(m.sourceId) ?? { cashPaid: 0, bankPaid: 0 };
+      if (m.method === 'cash') entry.cashPaid = round2(entry.cashPaid + m.amount);
+      else entry.bankPaid = round2(entry.bankPaid + m.amount);
+      returnRefundMovements.set(m.sourceId, entry);
+    }
     if (m.sourceType === 'purchase') {
       const [purchaseId, paymentOrIdx] = m.sourceId.split(':');
       if (paymentOrIdx) purchaseMethod.set(`vp:${paymentOrIdx}`, m.method);
@@ -1436,7 +1443,40 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
       ...expenses.map(e => ({ id: e.id, voucherNo: e.voucherNo ?? undefined, category: e.category, customName: e.customName ?? undefined, amount: e.amount, date: e.date, createdAt: e.createdAt, note: e.note ?? undefined, capitalized: e.capitalized, method: expMethod.get(e.id)?.method, accountId: expMethod.get(e.id)?.moneyAccountId ?? undefined })),
       ...stockAdjustments.map(mv => ({ id: `stockadj:${mv.id}`, voucherNo: `ADJ-${mv.id.slice(-8).toUpperCase()}`, category: 'other', customName: 'Inventory adjustment', amount: -mv.value, date: mv.date, createdAt: mv.createdAt, note: `${mv.product.name}${mv.refId ? ` · ${mv.refId}` : mv.type === 'REVALUE' ? ' · Stock cost revaluation' : ''}`, capitalized: false, sourceMovementId: mv.id, stockAdjustment: true, accountName: 'Inventory adjustments' })),
     ],
-    returns: rets.map(r => ({ id: r.id, kind: r.kind, date: r.date, amount: r.totalAmount, profit: r.profitImpact, returnNo: r.returnNo ?? undefined })),
+    returns: rets.map(r => {
+      const refSale = r.saleId ? sales.find(s => s.id === r.saleId) : undefined;
+      const refPurchase = r.purchaseId ? purchases.find(p => p.id === r.purchaseId) : undefined;
+      const refund = returnRefundMovements.get(r.id);
+      return {
+        id: r.id,
+        kind: r.kind,
+        date: r.date,
+        amount: r.totalAmount,
+        profit: r.profitImpact,
+        returnNo: r.returnNo ?? undefined,
+        saleId: r.saleId ?? undefined,
+        purchaseId: r.purchaseId ?? undefined,
+        invoiceNo: refSale?.invoiceNo ?? refPurchase?.invoiceNo ?? undefined,
+        customerId: r.customerId ?? refSale?.customerId ?? undefined,
+        vendorId: r.vendorId ?? refPurchase?.vendorId ?? undefined,
+        settlement: r.settlement,
+        refundAmount: r.refundAmount,
+        cashPaid: refund?.cashPaid ?? 0,
+        bankPaid: refund?.bankPaid ?? 0,
+        note: r.note ?? undefined,
+        items: r.items.map(it => ({
+          productId: it.productId,
+          productCode: it.product.code ?? undefined,
+          productName: it.product.name,
+          unit: it.unit,
+          enteredQty: it.enteredQty,
+          qtyKg: it.qtyKg,
+          rate: it.rate,
+          amount: it.amount,
+          note: it.note ?? undefined,
+        })),
+      };
+    }),
     money: balances,
     moneyAccounts: accountList,
     // Canonical financial figures: Home/Accounts must not compute profit again.

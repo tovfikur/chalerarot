@@ -48,7 +48,7 @@ export type ActivityRow = {
 export type ActivityQuery = { group?: string; q?: string; userId?: string; from?: string; to?: string; take?: number; skip?: number };
 let authExpired: (() => void) | undefined;
 export const onAuthExpired = (callback?: () => void) => { authExpired = callback; };
-export type MoneyMovementRow = { id: string; transactionNo: string; moneyAccountId: string | null; method?: string; direction: string; amount: number; date: string; sourceType: string; transferId?: string | null; note?: string | null; moneyAccount?: { name: string; type: string } | null };
+export type MoneyMovementRow = { id: string; transactionNo: string; moneyAccountId: string | null; method?: string; direction: string; amount: number; date: string; sourceType: string; sourceId?: string | null; transferId?: string | null; note?: string | null; moneyAccount?: { name: string; type: string } | null };
 export type HouseExpenseRow = { id: string; transactionNo: string; date: string; amount: number; accountId: string; accountName: string; description: string; note: string };
 export type BusinessSettings = { name: string; address: string; phone: string; currency: string; fiscalStartMonth: number; language: 'bn' | 'en'; allowNegativeStock: boolean; bagTransportRates: Record<string, number> };
 export type BulkImportRes = {
@@ -375,9 +375,18 @@ export type Reminder = {
 
 export type TrashItem = { kind: 'product' | 'customer' | 'vendor' | 'expense'; id: string; name: string; deletedAt: string };
 
+export type ReturnSummaryItem = {
+  productId: string; productCode?: string; productName: string;
+  unit: string; enteredQty: number; qtyKg: number; rate: number; amount: number; note?: string;
+};
+
 export type ReturnSummary = {
   id: string; kind: 'sale' | 'purchase'; date: string;
   amount: number; profit: number; returnNo?: string;
+  saleId?: string; purchaseId?: string; invoiceNo?: string;
+  customerId?: string; vendorId?: string;
+  settlement?: string; refundAmount?: number; cashPaid?: number; bankPaid?: number; note?: string;
+  items?: ReturnSummaryItem[];
 };
 
 export type ReturnInvoice = {

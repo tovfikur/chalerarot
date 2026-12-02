@@ -609,6 +609,7 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
 
   const profitLossReportDoc = (ledger: GeneralLedger): ReportDoc => {
     const statement = classifyProfitLossAccounts(ledger);
+    const grossProfit = Math.round((statement.totalIncome - statement.totalCostOfSales) * 100) / 100;
     const rows = (accounts: ProfitLossAccountAmount[]) => accounts.map(account => ({
       label: `${account.code} · ${reportAccountName(account.account)}`,
       sub: label('Chart of accounts', 'হিসাবের চার্ট'), right: m(account.amount), neg: account.amount < 0,
@@ -623,6 +624,7 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
         { title: label('Statement summary', 'বিবরণীর সারাংশ'), rows: [
           totalRow(label('Total income', 'মোট আয়'), statement.totalIncome),
           totalRow(label('Cost of sales', 'বিক্রয় খরচ'), statement.totalCostOfSales, true),
+          totalRow(label('Gross profit', 'মোট লাভ'), grossProfit),
           totalRow(label('Operating and other expenses', 'পরিচালন ও অন্যান্য ব্যয়'), statement.totalOperatingExpenses, true),
           totalRow(profitLabel, statement.netProfit),
         ] },
@@ -631,8 +633,8 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
   };
 
   const printProfitLoss = async () => {
-    const from = profitFrom || presetRange('thisMonth', today()).from;
-    const to = profitTo || presetRange('thisMonth', today()).to;
+    const from = flt.from || profitFrom || presetRange('thisMonth', today()).from;
+    const to = flt.to || profitTo || presetRange('thisMonth', today()).to;
     try {
       const ledger = await api.generalLedger(from, to);
       setGeneralLedgerData(ledger);
@@ -1267,22 +1269,63 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
           partnerLedgerOpening = beforeRange.length ? beforeRange[beforeRange.length - 1].currentDue : party.opening;
           const entries = timeline.filter(row => row.transaction.date >= from && row.transaction.date <= to);
           partnerLedgerClosing = entries.length ? entries[entries.length - 1].currentDue : partnerLedgerOpening;
+          const partnerLedgerColumns = [
+            label('Transaction ID', 'লেনদেন আইডি'),
+            label('Date', 'তারিখ'),
+            label('Description', 'বিবরণ'),
+            label('Details', 'বিস্তারিত'),
+            label('Previous due', 'আগের বাকি'),
+            label('Amount', 'পরিমাণ'),
+            label('Current due', 'বর্তমান বাকি'),
+          ];
+          const openingLabel = label('Opening balance', 'প্রারম্ভিক ব্যালেন্স');
+          const openingDetail = `${label('Balance before', 'এর আগের ব্যালেন্স')} ${from}`;
+          const closingLabel = label('Closing balance', 'সমাপনী ব্যালেন্স');
+          const closingDetail = label('Balance at end of selected period', 'নির্বাচিত সময়ের শেষের ব্যালেন্স');
           const rows: ReportRow[] = [
-            { label: label('Opening balance', 'প্রারম্ভিক ব্যালেন্স'), sub: `${label('Balance before', 'এর আগের ব্যালেন্স')} ${from}`, right: m(partnerLedgerOpening), bold: true },
+            {
+              label: openingLabel,
+              sub: openingDetail,
+              right: m(partnerLedgerOpening),
+              bold: true,
+              cells: ['', '', openingLabel, openingDetail, '', '', m(partnerLedgerOpening)],
+            },
             ...entries.map(({ transaction, previousDue, currentDue }) => {
               const movement = transaction.kind === 'sale' || transaction.kind === 'purchase' ? transaction.amount : -transaction.amount;
               const description = customerKind
                 ? transaction.kind === 'sale' ? label('Sales invoice', 'বিক্রয় ইনভয়েস') : transaction.kind === 'sreturn' ? label('Sales return', 'বিক্রয় ফেরত') : label('Collection', 'গ্রাহক আদায়')
                 : transaction.kind === 'purchase' ? label('Purchase invoice', 'ক্রয় ইনভয়েস') : transaction.kind === 'preturn' ? label('Purchase return', 'ক্রয় ফেরত') : label('Supplier payment', 'সরবরাহকারী পেমেন্ট');
+              const txId = transaction.ref ?? transaction.transactionNo ?? transaction.id;
+              const details = [transaction.account, transaction.note].filter(Boolean).join(' · ');
               return {
-                label: transaction.ref ?? transaction.transactionNo ?? transaction.id,
-                sub: [transaction.date, description, `${label('Previous due', 'আগের বাকি')}: ${m(previousDue)}`, `${label('Amount', 'পরিমাণ')}: ${m(transaction.amount)}`, `${label(customerKind ? 'Current due' : 'Current payable', customerKind ? 'বর্তমান বাকি' : 'বর্তমান পাওনা')}: ${m(currentDue)}`, transaction.account, transaction.note].filter(Boolean).join(' · '),
-                right: m(Math.abs(movement)), neg: movement < 0,
+                label: txId,
+                right: m(Math.abs(movement)),
+                neg: movement < 0,
+                cells: [
+                  txId,
+                  fd(transaction.date),
+                  description,
+                  details,
+                  m(previousDue),
+                  m(Math.abs(movement)),
+                  m(currentDue),
+                ],
               };
             }),
-            { label: label('Closing balance', 'সমাপনী ব্যালেন্স'), sub: label('Balance at end of selected period', 'নির্বাচিত সময়ের শেষের ব্যালেন্স'), right: m(partnerLedgerClosing), bold: true },
+            {
+              label: closingLabel,
+              sub: closingDetail,
+              right: m(partnerLedgerClosing),
+              bold: true,
+              cells: ['', '', closingLabel, closingDetail, '', '', m(partnerLedgerClosing)],
+            },
           ];
-          addSection(type, rows);
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: partnerLedgerColumns,
+            rightAlignColumns: [4, 5, 6],
+            rows,
+          });
         } else if (type === 'sales') {
           const records = sales.filter(row => inRange(row.date) && (!reportCustomerId || row.customerId === reportCustomerId) && productMatches(row.items));
           sections.push({ title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en, columns: salesColumns, rightAlignColumns: [9, 10, 11, 12, 13, 14], rows: salesRows(records) });
@@ -1491,49 +1534,401 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
             rows,
           });
         } else if (type === 'stockMovements') {
-          addSection(type, reportStockRows.filter(row => inRange(row.date) && (!reportProductId || row.productId === reportProductId)).map(row => {
-            const product = products.find(item => item.id === row.productId);
-            return { label: `${product?.name ?? row.productId} · ${row.type}`, sub: [row.date, row.bucket, row.note].filter(Boolean).join(' · '), right: m(row.value), neg: row.value < 0 };
-          }));
+          const stockMovementColumns = [
+            label('Transaction ID', 'লেনদেন আইডি'),
+            label('Date', 'তারিখ'),
+            label('Product Code', 'পণ্য কোড'),
+            label('Product Name', 'পণ্যের নাম'),
+            label('Total Value', 'মোট মূল্য'),
+            label('Description (Optional)', 'বিবরণ (ঐচ্ছিক)'),
+          ];
+          const moveTypeLabel = (rawType: string) => {
+            const key = rawType.toUpperCase();
+            if (key === 'SALE') return label('Sale', 'বিক্রয়');
+            if (key === 'PURCHASE') return label('Purchase', 'ক্রয়');
+            if (key === 'SALE_RETURN') return label('Sales return', 'বিক্রয় ফেরত');
+            if (key === 'PURCHASE_RETURN') return label('Purchase return', 'ক্রয় ফেরত');
+            if (key === 'OPENING') return label('Opening stock', 'প্রারম্ভিক মজুদ');
+            if (key === 'ADJUSTMENT') return label('Stock adjustment', 'স্টক সমন্বয়');
+            if (key === 'DAMAGED') return label('Damaged stock', 'নষ্ট চাল');
+            return rawType;
+          };
+          const rows: ReportRow[] = reportStockRows
+            .filter(row => inRange(row.date) && (!reportProductId || row.productId === reportProductId))
+            .map(row => {
+              const product = products.find(item => item.id === row.productId);
+              const refSale = row.refId ? sales.find(item => item.id === row.refId) : undefined;
+              const refPurchase = row.refId ? purchases.find(item => item.id === row.refId) : undefined;
+              const refReturn = row.refId ? returns.find(item => item.id === row.refId) : undefined;
+              const txId = refSale?.invoiceNo ?? refPurchase?.invoiceNo ?? refReturn?.returnNo ?? row.refId ?? row.id;
+              return {
+                label: txId,
+                right: m(row.value),
+                neg: row.value < 0,
+                cells: [
+                  txId,
+                  fd(row.date),
+                  product?.code ?? '',
+                  product?.name ?? row.productId,
+                  m(row.value),
+                  [moveTypeLabel(row.type), row.note].filter(Boolean).join(' · '),
+                ],
+              };
+            });
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: stockMovementColumns,
+            rightAlignColumns: [4],
+            rows,
+          });
         } else if (type === 'returns') {
-          addSection(type, returns.filter(row => inRange(row.date)).map(row => ({ label: row.returnNo ?? row.id, sub: `${row.date} · ${row.kind === 'sale' ? label('Sales return', 'বিক্রয় ফেরত') : label('Purchase return', 'ক্রয় ফেরত')}`, right: m(row.amount) })));
+          const returnColumns = [
+            label('Transaction ID (Purchase/Sales Memo No)', 'লেনদেন আইডি (ক্রয় মেমো নং/বিক্রয় মেমো নং)'),
+            label('Date', 'তারিখ'),
+            label('Supplier Code / Customer Code', 'সরবরাহকারী কোড/কাস্টমার কোড'),
+            label('Supplier Name / Customer Name', 'সরবরাহকারীর নাম / কাস্টমার নাম'),
+            label('Product Code', 'পণ্য কোড'),
+            label('Product Name', 'পণ্যের নাম'),
+            label('Description', 'বিবরণ'),
+            label('Details', 'বিস্তারিত'),
+            label('Quantity (Bags)', 'পরিমাণ (বস্তা)'),
+            label('Total KG', 'মোট কেজি'),
+            label('Purchase Rate (৳) / Sale Rate (৳)', 'ক্রয় দর (৳) / বিক্রয় দর (৳)'),
+            label('Total (৳)', 'মোট (৳)'),
+            label('Cash Paid', 'ক্যাশ পরিশোধিত'),
+            label('Bank Paid', 'ব্যাংক পরিশোধিত'),
+            label('Total Paid', 'মোট পরিশোধ'),
+            label('Note (Optional)', 'নোট (ঐচ্ছিক)'),
+          ];
+          const filteredReturns = returns.filter(row =>
+            inRange(row.date)
+            && (!reportCustomerId || (row.kind === 'sale' && row.customerId === reportCustomerId))
+            && (!reportSupplierId || (row.kind === 'purchase' && row.vendorId === reportSupplierId))
+            && productMatches(row.items)
+          );
+          const rows: ReportRow[] = filteredReturns.flatMap(row => {
+            const isSaleReturn = row.kind === 'sale';
+            const party = isSaleReturn
+              ? customers.find(c => c.id === row.customerId)
+              : vendors.find(v => v.id === row.vendorId);
+            const cashPaid = row.cashPaid ?? 0;
+            const bankPaid = row.bankPaid ?? 0;
+            const totalPaid = cashPaid + bankPaid;
+            const memoNo = row.invoiceNo ?? row.returnNo ?? row.id;
+            const retNo = row.returnNo ?? row.id;
+            const detailsText = isSaleReturn ? label('Sales return', 'বিক্রয় ফেরত') : label('Purchase return', 'ক্রয় ফেরত');
+            const itemLines = row.items?.length
+              ? row.items
+              : [{ productId: '', productCode: '', productName: '', unit: '', enteredQty: 0, qtyKg: 0, rate: 0, amount: row.amount, note: row.note }];
+            return itemLines.map((item, index) => {
+              const bagRate = item.enteredQty > 0 ? item.amount / item.enteredQty : item.rate;
+              return {
+                label: retNo,
+                right: m(item.amount),
+                cells: [
+                  memoNo,
+                  fd(row.date),
+                  party?.code ?? '',
+                  party?.name ?? '',
+                  item.productCode ?? '',
+                  item.productName,
+                  retNo,
+                  detailsText,
+                  n(item.enteredQty),
+                  n(item.qtyKg),
+                  mr(bagRate),
+                  m(item.amount),
+                  index === 0 ? m(cashPaid) : '',
+                  index === 0 ? m(bankPaid) : '',
+                  index === 0 ? m(totalPaid) : '',
+                  index === 0 ? (row.note ?? item.note ?? '') : (item.note ?? ''),
+                ],
+              };
+            });
+          });
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: returnColumns,
+            rightAlignColumns: [8, 9, 10, 11, 12, 13, 14],
+            rows,
+          });
         } else if (type === 'customerBalances') {
-          const rows = customers.filter(customer => (!reportCustomerId || customer.id === reportCustomerId) && (!reportProductId || sales.some(saleRow => saleRow.customerId === customer.id && saleRow.items?.some(item => item.productId === reportProductId))))
-            .map(customer => ({ label: `${customer.code ?? ''} ${customer.name}`.trim(), sub: localeDigits(customer.mobile, lang), right: m(bal('c', customer.id).balance) }));
-          addSection(type, rows);
+          const customerBalanceColumns = [
+            label('Customer Code', 'কাস্টমার কোড'),
+            label('Customer Name', 'কাস্টমার নাম'),
+            label('Mobile Number', 'মোবাইল নম্বর'),
+            label('Address', 'ঠিকানা'),
+            label('Due Amount', 'বকেয়া পরিমাণ'),
+            label('Advance Amount', 'অগ্রিম পরিমাণ'),
+          ];
+          const rows: ReportRow[] = customers
+            .filter(customer => (!reportCustomerId || customer.id === reportCustomerId) && (!reportProductId || sales.some(saleRow => saleRow.customerId === customer.id && saleRow.items?.some(item => item.productId === reportProductId))))
+            .map(customer => {
+              const balance = bal('c', customer.id).balance;
+              const dueAmount = balance > 0 ? balance : 0;
+              const advanceAmount = balance < 0 ? Math.abs(balance) : 0;
+              return {
+                label: `${customer.code ?? ''} ${customer.name}`.trim(),
+                right: m(balance),
+                neg: balance > 0,
+                cells: [
+                  customer.code ?? '',
+                  customer.name,
+                  localeDigits(customer.mobile, lang),
+                  customer.address ?? '',
+                  m(dueAmount),
+                  m(advanceAmount),
+                ],
+              };
+            });
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: customerBalanceColumns,
+            rightAlignColumns: [4, 5],
+            rows,
+          });
         } else if (type === 'supplierBalances') {
-          const rows = vendors.filter(vendor => (!reportSupplierId || vendor.id === reportSupplierId) && (!reportProductId || purchases.some(purchaseRow => purchaseRow.vendorId === vendor.id && purchaseRow.items?.some(item => item.productId === reportProductId))))
-            .map(vendor => ({ label: `${vendor.code ?? ''} ${vendor.name}`.trim(), sub: localeDigits(vendor.mobile, lang), right: m(bal('v', vendor.id).balance) }));
-          addSection(type, rows);
+          const supplierBalanceColumns = [
+            label('Supplier Code', 'সরবরাহকারী কোড'),
+            label('Supplier Name', 'সরবরাহকারী নাম'),
+            label('Mobile Number', 'মোবাইল নম্বর'),
+            label('Address', 'ঠিকানা'),
+            label('Payable Amount', 'দেনা পরিমাণ'),
+            label('Advance Amount', 'অগ্রিম পরিমাণ'),
+          ];
+          const rows: ReportRow[] = vendors
+            .filter(vendor => (!reportSupplierId || vendor.id === reportSupplierId) && (!reportProductId || purchases.some(purchaseRow => purchaseRow.vendorId === vendor.id && purchaseRow.items?.some(item => item.productId === reportProductId))))
+            .map(vendor => {
+              const balance = bal('v', vendor.id).balance;
+              const payableAmount = balance > 0 ? balance : 0;
+              const advanceAmount = balance < 0 ? Math.abs(balance) : 0;
+              return {
+                label: `${vendor.code ?? ''} ${vendor.name}`.trim(),
+                right: m(balance),
+                neg: balance > 0,
+                cells: [
+                  vendor.code ?? '',
+                  vendor.name,
+                  localeDigits(vendor.mobile, lang),
+                  vendor.address ?? '',
+                  m(payableAmount),
+                  m(advanceAmount),
+                ],
+              };
+            });
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: supplierBalanceColumns,
+            rightAlignColumns: [4, 5],
+            rows,
+          });
         } else if (type === 'customers') {
-          addSection(type, customers.filter(customer => !reportCustomerId || customer.id === reportCustomerId).map(customer => ({ label: customer.name, sub: [customer.code, localeDigits(customer.mobile, lang), customer.address].filter(Boolean).join(' · '), right: m(bal('c', customer.id).balance) })));
+          const customerColumns = [
+            label('Customer Code', 'কাস্টমার কোড'),
+            label('Customer Name', 'কাস্টমার নাম'),
+            label('Mobile Number', 'মোবাইল নম্বর'),
+            label('Address', 'ঠিকানা'),
+          ];
+          const rows: ReportRow[] = customers
+            .filter(customer => !reportCustomerId || customer.id === reportCustomerId)
+            .map(customer => ({
+              label: customer.name,
+              right: '',
+              cells: [
+                customer.code ?? '',
+                customer.name,
+                localeDigits(customer.mobile, lang),
+                customer.address ?? '',
+              ],
+            }));
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: customerColumns,
+            rows,
+          });
         } else if (type === 'suppliers') {
-          addSection(type, vendors.filter(vendor => !reportSupplierId || vendor.id === reportSupplierId).map(vendor => ({ label: vendor.name, sub: [vendor.code, localeDigits(vendor.mobile, lang), vendor.address].filter(Boolean).join(' · '), right: m(bal('v', vendor.id).balance) })));
+          const supplierColumns = [
+            label('Supplier Code', 'সরবরাহকারী কোড'),
+            label('Supplier Name', 'সরবরাহকারী নাম'),
+            label('Mobile Number', 'মোবাইল নম্বর'),
+            label('Address', 'ঠিকানা'),
+          ];
+          const rows: ReportRow[] = vendors
+            .filter(vendor => !reportSupplierId || vendor.id === reportSupplierId)
+            .map(vendor => ({
+              label: vendor.name,
+              right: '',
+              cells: [
+                vendor.code ?? '',
+                vendor.name,
+                localeDigits(vendor.mobile, lang),
+                vendor.address ?? '',
+              ],
+            }));
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: supplierColumns,
+            rows,
+          });
         } else if (type === 'cashflow') {
-          const flow = await api.cashflow(from, to);
-          addSection(type, [
-            { label: label('Customer receipts', 'গ্রাহকের কাছ থেকে আদায়'), right: m(flow.customerReceipts) },
-            { label: label('Supplier payments', 'সরবরাহকারীকে পরিশোধ'), right: m(flow.supplierPayments), neg: true },
-            { label: label('Expenses', 'ব্যয়'), right: m(flow.expensePayments), neg: true },
-            { label: label('Other inflows', 'অন্যান্য জমা'), right: m(flow.otherInflows) },
-            { label: label('Other outflows', 'অন্যান্য উত্তোলন'), right: m(flow.otherOutflows), neg: true },
-            { label: label('Net cash flow', 'নিট নগদ প্রবাহ'), right: m(flow.netCashFlow), neg: flow.netCashFlow < 0, bold: true },
-          ]);
+          const cashflowColumns = [
+            label('Transaction ID', 'লেনদেন আইডি'),
+            label('Date', 'তারিখ'),
+            label('Supplier Code / Customer Code', 'সরবরাহকারী কোড/কাস্টমার কোড'),
+            label('Supplier Name / Customer Name', 'সরবরাহকারীর নাম / কাস্টমার নাম'),
+            label('Mobile Number', 'মোবাইল নম্বর'),
+            label('Description', 'বিবরণ'),
+            label('Details', 'বিস্তারিত'),
+            label('Cash Amount', 'ক্যাশ পরিমাণ'),
+          ];
+          const cashSourceLabel = (sourceType: string) => {
+            if (sourceType === 'sale') return label('Sale', 'বিক্রয়');
+            if (sourceType === 'customerPayment') return label('Customer collection', 'গ্রাহক আদায়');
+            if (sourceType === 'purchase') return label('Purchase', 'ক্রয়');
+            if (sourceType === 'vendorPayment') return label('Supplier payment', 'সরবরাহকারী পরিশোধ');
+            if (sourceType === 'expense') return label('Expense', 'ব্যয়');
+            if (sourceType === 'houseExpense') return label('House expense', 'বাসার খরচ');
+            if (sourceType === 'deposit') return label('Deposit', 'জমা');
+            if (sourceType === 'withdrawal') return label('Withdrawal', 'উত্তোলন');
+            if (sourceType === 'saleReturn') return label('Sales return', 'বিক্রয় ফেরত');
+            if (sourceType === 'purchaseReturn') return label('Purchase return', 'ক্রয় ফেরত');
+            if (sourceType === 'transferIn' || sourceType === 'transferOut') return label('Account transfer', 'অ্যাকাউন্ট স্থানান্তর');
+            if (sourceType === 'openingAdjust') return label('Opening adjustment', 'প্রারম্ভিক সমন্বয়');
+            if (sourceType === 'labourPayment' || sourceType === 'labourAdvance' || sourceType === 'landingAdvance') return label('Landing / labour payment', 'ল্যান্ডিং / শ্রমিক পেমেন্ট');
+            return sourceType;
+          };
+          const cashPartyFor = (row: MoneyMovementRow): { party?: Party; kind?: 'c' | 'v' } => {
+            const rawId = row.sourceId ?? '';
+            const baseId = rawId.split(':')[0];
+            if (row.sourceType === 'customerPayment') {
+              const tx = cTx.find(item => item.id === rawId);
+              return { party: customers.find(c => c.id === tx?.partyId), kind: 'c' };
+            }
+            if (row.sourceType === 'sale') {
+              const sale = sales.find(s => s.id === baseId);
+              return { party: customers.find(c => c.id === sale?.customerId), kind: 'c' };
+            }
+            if (row.sourceType === 'vendorPayment') {
+              const tx = vTx.find(item => item.id === rawId);
+              return { party: vendors.find(v => v.id === tx?.partyId), kind: 'v' };
+            }
+            if (row.sourceType === 'purchase') {
+              const pur = purchases.find(p => p.id === baseId);
+              return { party: vendors.find(v => v.id === pur?.vendorId), kind: 'v' };
+            }
+            if (row.sourceType === 'saleReturn') {
+              const ret = returns.find(r => r.id === rawId);
+              return { party: customers.find(c => c.id === ret?.customerId), kind: 'c' };
+            }
+            if (row.sourceType === 'purchaseReturn') {
+              const ret = returns.find(r => r.id === rawId);
+              return { party: vendors.find(v => v.id === ret?.vendorId), kind: 'v' };
+            }
+            return {};
+          };
+          const cashMovements = reportMoneyRows.filter(row => {
+            if (!inRange(row.date)) return false;
+            if ((row.moneyAccount?.type ?? row.method ?? 'cash') !== 'cash') return false;
+            const { party, kind } = cashPartyFor(row);
+            if (reportCustomerId && (kind !== 'c' || party?.id !== reportCustomerId)) return false;
+            if (reportSupplierId && (kind !== 'v' || party?.id !== reportSupplierId)) return false;
+            return true;
+          });
+          let netCash = 0;
+          const rows: ReportRow[] = cashMovements.map(row => {
+            const { party } = cashPartyFor(row);
+            const signed = row.direction === 'in' ? row.amount : -row.amount;
+            netCash = Math.round((netCash + signed) * 100) / 100;
+            const amountText = `${row.direction === 'in' ? '+' : '-'}${m(row.amount)}`;
+            return {
+              label: row.transactionNo,
+              right: amountText,
+              neg: row.direction !== 'in',
+              cells: [
+                row.transactionNo,
+                fd(row.date),
+                party?.code ?? '',
+                party?.name ?? '',
+                party?.mobile ? localeDigits(party.mobile, lang) : '',
+                cashSourceLabel(row.sourceType),
+                [row.moneyAccount?.name, row.note].filter(Boolean).join(' · '),
+                amountText,
+              ],
+            };
+          });
+          if (rows.length > 0) {
+            rows.push({
+              label: label('Net cash flow', 'নিট নগদ প্রবাহ'),
+              right: m(netCash),
+              neg: netCash < 0,
+              bold: true,
+              cells: ['', '', '', '', '', label('Net cash flow', 'নিট নগদ প্রবাহ'), '', m(netCash)],
+            });
+          }
+          sections.push({
+            title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en,
+            columns: cashflowColumns,
+            rightAlignColumns: [7],
+            rows,
+          });
         } else if (type === 'profitLoss') {
           const ledger = await api.generalLedger(from, to);
           const statement = classifyProfitLossAccounts(ledger);
-          const accountRows = (accounts: ProfitLossAccountAmount[]) => accounts.map(account => ({ label: `${account.code} · ${reportAccountName(account.account)}`, sub: label('Chart of accounts', 'হিসাবের চার্ট'), right: m(account.amount), neg: account.amount < 0 }));
-          const totalRow = (title: string, amount: number, negative = false) => ({ label: title, right: m(amount), neg: negative || amount < 0, bold: true });
+          const grossProfit = Math.round((statement.totalIncome - statement.totalCostOfSales) * 100) / 100;
+          const profitLossColumns = [
+            label('Account Code', 'হিসাব কোড'),
+            label('Account / Category', 'খাতের নাম'),
+            label('Type', 'ধরন'),
+            label('Amount (৳)', 'পরিমাণ (৳)'),
+          ];
+          const accountRows = (accounts: ProfitLossAccountAmount[], groupLabel: string): ReportRow[] => accounts.map(account => ({
+            label: `${account.code} · ${reportAccountName(account.account)}`,
+            right: m(account.amount),
+            neg: account.amount < 0,
+            cells: [account.code, reportAccountName(account.account), groupLabel, m(account.amount)],
+          }));
+          const totalRow = (title: string, amount: number, groupLabel: string, negative = false): ReportRow => ({
+            label: title,
+            right: m(amount),
+            neg: negative || amount < 0,
+            bold: true,
+            cells: ['', title, groupLabel, m(amount)],
+          });
+          const incomeType = label('Income', 'আয় হিসাব');
+          const cogsType = label('Cost of sales', 'বিক্রিত পণ্যের খরচ');
+          const expenseType = label('Operating expense', 'পরিচালন ও অন্যান্য ব্যয়');
+          const summaryType = label('Summary', 'সারাংশ');
           sections.push(
-            { title: label('Income accounts', 'আয় হিসাব'), rows: [...accountRows(statement.income), totalRow(label('Total income', 'মোট আয়'), statement.totalIncome)] },
-            { title: label('Cost of sales accounts', 'বিক্রিত পণ্যের খরচের হিসাব'), rows: [...accountRows(statement.costOfSales), totalRow(label('Total cost of sales', 'মোট বিক্রয় খরচ'), statement.totalCostOfSales, true)] },
-            { title: label('Operating and other expense accounts', 'পরিচালন ও অন্যান্য ব্যয়ের হিসাব'), rows: [...accountRows(statement.operatingExpenses), totalRow(label('Total operating and other expenses', 'মোট পরিচালন ও অন্যান্য ব্যয়'), statement.totalOperatingExpenses, true)] },
-            { title: label('Statement summary', 'বিবরণীর সারাংশ'), rows: [
-              totalRow(label('Total income', 'মোট আয়'), statement.totalIncome),
-              totalRow(label('Cost of sales', 'বিক্রয় খরচ'), statement.totalCostOfSales, true),
-              totalRow(label('Operating and other expenses', 'পরিচালন ও অন্যান্য ব্যয়'), statement.totalOperatingExpenses, true),
-              totalRow(label('Net profit / (loss)', 'নিট মুনাফা / (ক্ষতি)'), statement.netProfit),
-            ] },
+            {
+              title: label('Income accounts', 'আয় হিসাব'),
+              columns: profitLossColumns,
+              rightAlignColumns: [3],
+              rows: [...accountRows(statement.income, incomeType), totalRow(label('Total income', 'মোট আয়'), statement.totalIncome, summaryType)],
+            },
+            {
+              title: label('Cost of sales accounts', 'বিক্রিত পণ্যের খরচের হিসাব'),
+              columns: profitLossColumns,
+              rightAlignColumns: [3],
+              rows: [...accountRows(statement.costOfSales, cogsType), totalRow(label('Total cost of sales', 'মোট বিক্রয় খরচ'), statement.totalCostOfSales, summaryType, true)],
+            },
+            {
+              title: label('Operating and other expense accounts', 'পরিচালন ও অন্যান্য ব্যয়ের হিসাব'),
+              columns: profitLossColumns,
+              rightAlignColumns: [3],
+              rows: [...accountRows(statement.operatingExpenses, expenseType), totalRow(label('Total operating and other expenses', 'মোট পরিচালন ও অন্যান্য ব্যয়'), statement.totalOperatingExpenses, summaryType, true)],
+            },
+            {
+              title: label('Statement summary', 'বিবরণীর সারাংশ'),
+              columns: profitLossColumns,
+              rightAlignColumns: [3],
+              rows: [
+                totalRow(label('Total income', 'মোট আয়'), statement.totalIncome, summaryType),
+                totalRow(label('Cost of sales', 'বিক্রয় খরচ'), statement.totalCostOfSales, summaryType, true),
+                totalRow(label('Gross profit', 'মোট লাভ'), grossProfit, summaryType),
+                totalRow(label('Operating and other expenses', 'পরিচালন ও অন্যান্য ব্যয়'), statement.totalOperatingExpenses, summaryType, true),
+                totalRow(label('Net profit / (loss)', 'নিট মুনাফা / (ক্ষতি)'), statement.netProfit, summaryType),
+              ],
+            },
           );
         }
       }
@@ -1600,7 +1995,7 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
       {reportDataLoading ? <Text style={{ color: '#64748B' }}>{label('Loading report data…', 'রিপোর্টের তথ্য লোড হচ্ছে…')}</Text> : null}
       {generatedReport ? <View style={{ gap: 10 }}>
         <View style={{ backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#CBD5E1', padding: 14 }}><Text style={{ color: '#0F172A', fontSize: 18, fontWeight: '800' }}>{generatedReport.title}</Text><Text style={{ color: '#64748B', marginTop: 3 }}>{generatedReport.period}</Text>{generatedReport.meta?.map((item, index) => <Text key={index} style={{ color: '#64748B', marginTop: 3 }}>{item.label}: {item.value}</Text>)}</View>
-        {generatedReport.sections.map((section, index) => <View key={`${section.title}-${index}`} style={{ backgroundColor: '#FFFFFF', borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', padding: 13 }}><Text style={{ color: '#123D64', fontWeight: '800', marginBottom: 7 }}>{section.title} · {section.rows.length}</Text>{section.columns ? <ScrollView horizontal><View style={{ minWidth: 1600 }}><View style={{ flexDirection: 'row', backgroundColor: '#EFF6FF', paddingVertical: 9 }}>{section.columns.map((column, columnIndex) => <Text key={columnIndex} style={{ flex: 1, paddingHorizontal: 5, fontSize: 10, fontWeight: '800', color: '#334155' }}>{column}</Text>)}</View>{section.rows.slice(0, 6).map((row, rowIndex) => <View key={`${index}-${rowIndex}`} style={{ flexDirection: 'row', borderBottomWidth: 1, borderColor: '#E2E8F0', paddingVertical: 8 }}>{(row.cells ?? []).map((cell, columnIndex) => <Text key={columnIndex} style={{ flex: 1, paddingHorizontal: 5, fontSize: 10, color: '#0F172A' }}>{cell}</Text>)}</View>)}</View></ScrollView> : section.rows.slice(0, 6).map((row, rowIndex) => <Row key={`${index}-${rowIndex}`} left={row.label} sub={row.sub} right={row.right} neg={row.neg} />)}{section.rows.length > 6 ? <Text style={{ color: '#64748B', marginTop: 6 }}>{label(`and ${section.rows.length - 6} more rows`, `আরও ${section.rows.length - 6}টি সারি`)}</Text> : null}{section.rows.length === 0 ? <Empty /> : null}</View>)}</View> : null}
+        {generatedReport.sections.map((section, index) => <View key={`${section.title}-${index}`} style={{ backgroundColor: '#FFFFFF', borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', padding: 13 }}><Text style={{ color: '#123D64', fontWeight: '800', marginBottom: 7 }}>{section.title} · {section.rows.length}</Text>{section.columns ? <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}><View style={{ width: '100%', minWidth: Math.max(section.columns.length * 115, 640) }}><View style={{ flexDirection: 'row', backgroundColor: '#EFF6FF', paddingVertical: 9 }}>{section.columns.map((column, columnIndex) => <Text key={columnIndex} style={{ flex: 1, paddingHorizontal: 8, fontSize: 12, fontWeight: '800', color: '#123D64', textAlign: section.rightAlignColumns?.includes(columnIndex) ? 'right' : 'left' }}>{column}</Text>)}</View>{section.rows.slice(0, 6).map((row, rowIndex) => <View key={`${index}-${rowIndex}`} style={{ flexDirection: 'row', borderBottomWidth: 1, borderColor: '#E2E8F0', paddingVertical: 8, backgroundColor: row.bold ? '#F8FAFC' : 'transparent' }}>{(row.cells ?? []).map((cell, columnIndex) => <Text key={columnIndex} style={{ flex: 1, paddingHorizontal: 8, fontSize: 12, fontWeight: row.bold ? '800' : '400', color: '#0F172A', textAlign: section.rightAlignColumns?.includes(columnIndex) ? 'right' : 'left' }}>{cell}</Text>)}</View>)}</View></ScrollView> : section.rows.slice(0, 6).map((row, rowIndex) => <Row key={`${index}-${rowIndex}`} left={row.label} sub={row.sub} right={row.right} neg={row.neg} />)}{section.rows.length > 6 ? <Text style={{ color: '#64748B', marginTop: 6 }}>{label(`and ${section.rows.length - 6} more rows`, `আরও ${section.rows.length - 6}টি সারি`)}</Text> : null}{section.rows.length === 0 ? <Empty /> : null}</View>)}</View> : null}
     </ScrollView>
   </View>;
 
