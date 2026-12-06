@@ -1795,6 +1795,8 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
             if (sourceType === 'transferIn' || sourceType === 'transferOut') return label('Account transfer', 'অ্যাকাউন্ট স্থানান্তর');
             if (sourceType === 'openingAdjust') return label('Opening adjustment', 'প্রারম্ভিক সমন্বয়');
             if (sourceType === 'labourPayment' || sourceType === 'labourAdvance' || sourceType === 'landingAdvance') return label('Landing / labour payment', 'ল্যান্ডিং / শ্রমিক পেমেন্ট');
+            if (sourceType === 'employeeLoan') return label('Employee loan', 'কর্মচারী লোন');
+            if (sourceType === 'payrollPayment') return label('Salary payment', 'বেতন পরিশোধ');
             return sourceType;
           };
           const cashPartyFor = (row: MoneyMovementRow): { party?: Party; kind?: 'c' | 'v' } => {

@@ -18,6 +18,7 @@ import { activityLogger } from './activity';
 import { auth, users, requireAuth, requireAdmin } from './auth';
 import { accounting } from './routes/accounting';
 import { labour } from './routes/labour';
+import { payroll } from './routes/payroll';
 
 const app = express();
 const origins = (process.env.APP_ORIGINS ?? 'http://localhost:8081,http://127.0.0.1:8081,http://localhost:3001,http://127.0.0.1:3001').split(',');
@@ -53,6 +54,7 @@ app.use('/api/search', search);
 app.use('/api/returns', returns);
 app.use('/api/money', money);
 app.use('/api/labour-accounts', labour);
+app.use('/api/payroll', payroll);
 
 const port = parseInt(process.env.API_PORT ?? '4000', 10) || 4000;
 app.listen(port, () => {

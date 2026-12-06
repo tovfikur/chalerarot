@@ -434,11 +434,14 @@ model MoneyAccount {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  movements    MoneyMovement[]
-  labourPayments LabourPayment[]
-  labourAdvances LabourAdvance[]
+  movements       MoneyMovement[]
+  labourPayments  LabourPayment[]
+  labourAdvances  LabourAdvance[]
   landingAdvances LandingAdvance[]
-  ledgerAccount ChartAccount?
+  employeeLoans   EmployeeLoan[]
+  payrolls        Payroll[]
+  payrollBatches  PayrollPaymentBatch[]
+  ledgerAccount   ChartAccount?
   outTransfers MoneyTransfer[] @relation("TransferFromAccount")
   inTransfers  MoneyTransfer[] @relation("TransferToAccount")
 
@@ -651,4 +654,115 @@ model ProductReturnItem {
 
   @@index([returnId])
   @@index([productId])
+}
+
+
+model Employee {
+  id           String   @id @default(cuid())
+  employeeCode String   @unique
+  name         String
+  phone        String
+  address      String?
+  basicSalary  Float
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  loans           EmployeeLoan[]
+  payrolls        Payroll[]
+  loanAdjustments EmployeeLoanAdjustment[]
+
+  @@index([isActive])
+  @@index([phone])
+}
+
+model EmployeeLoan {
+  id                    String   @id @default(cuid())
+  loanNumber            String   @unique
+  invoiceNumber         String?  @unique
+  employeeId            String
+  employee              Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  loanDate              String   // YYYY-MM-DD
+  loanAmount            Float
+  monthlyInstallment    Float
+  loanDurationMonths    Int?
+  disbursementAccountId String
+  disbursementAccount   MoneyAccount @relation(fields: [disbursementAccountId], references: [id], onDelete: Restrict)
+  totalAdjusted         Float    @default(0)
+  remainingBalance      Float
+  status                String   @default("disbursed") // pending | approved | disbursed | completed | cancelled
+  description           String?
+  movementTransactionNo String?
+  requestId             String?  @unique
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  adjustments EmployeeLoanAdjustment[]
+
+  @@index([employeeId, status])
+  @@index([loanDate])
+}
+
+model PayrollPaymentBatch {
+  id               String       @id @default(cuid())
+  batchNumber      String       @unique
+  payrollMonth     Int
+  payrollYear      Int
+  paymentDate      String       // YYYY-MM-DD
+  paymentAccountId String
+  paymentAccount   MoneyAccount @relation(fields: [paymentAccountId], references: [id], onDelete: Restrict)
+  totalAmount      Float
+  totalEmployees   Int
+  status           String       @default("completed")
+  requestId        String?      @unique
+  createdAt        DateTime     @default(now())
+
+  payrolls Payroll[]
+
+  @@index([payrollYear, payrollMonth])
+}
+
+model Payroll {
+  id               String               @id @default(cuid())
+  payrollNumber    String               @unique
+  employeeId       String
+  employee         Employee             @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  payrollMonth     Int
+  payrollYear      Int
+  basicSalary      Float
+  loanAdjustment   Float                @default(0)
+  netSalary        Float
+  paymentStatus    String               @default("pending") // pending | paid | cancelled
+  paymentAccountId String?
+  paymentAccount   MoneyAccount?        @relation(fields: [paymentAccountId], references: [id], onDelete: Restrict)
+  paymentDate      String?
+  paymentVoucherNo String?              @unique
+  paymentReference String?
+  batchId          String?
+  batch            PayrollPaymentBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  loanAdjustments EmployeeLoanAdjustment[]
+
+  @@unique([employeeId, payrollMonth, payrollYear])
+  @@index([payrollYear, payrollMonth, paymentStatus])
+}
+
+model EmployeeLoanAdjustment {
+  id                  String       @id @default(cuid())
+  employeeId          String
+  employee            Employee     @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  employeeLoanId      String
+  employeeLoan        EmployeeLoan @relation(fields: [employeeLoanId], references: [id], onDelete: Restrict)
+  payrollId           String
+  payroll             Payroll      @relation(fields: [payrollId], references: [id], onDelete: Restrict)
+  installmentAmount   Float
+  adjustmentDate      String       // YYYY-MM-DD
+  accountingReference String?
+  createdAt           DateTime     @default(now())
+
+  @@index([employeeId])
+  @@index([employeeLoanId])
+  @@index([payrollId])
 }

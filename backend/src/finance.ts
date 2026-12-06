@@ -89,7 +89,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
   const bounds = periodBounds(mode, ref, end);
   const { start, end: endDate } = bounds;
   const inRange = { gte: start, lte: endDate };
-  const [sales, saleItems, rets, purchases, expenses, purchaseItems, openV, closeV, openingAdded, journalLines, stockAdjustments, openingStockCostAdjustments] = await Promise.all([
+  const [sales, saleItems, rets, purchases, expenses, purchaseItems, openV, closeV, openingAdded, journalLines, stockAdjustments, openingStockCostAdjustments, paidPayrolls] = await Promise.all([
     db.sale.findMany({ where: { date: inRange }, select: { total: true } }),
     db.saleItem.findMany({ where: { sale: { date: inRange } }, select: { cogs: true } }),
     db.productReturn.findMany({ where: { date: inRange }, select: { kind: true, totalAmount: true, items: { select: { cogs: true } } } }),
@@ -103,6 +103,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
     db.journalLine.findMany({ where: { entry: { active: true, status: 'posted', sourceType: 'manual', date: inRange } }, select: { debit: true, credit: true, account: { select: { type: true } } } }),
     db.stockMovement.findMany({ where: { type: { in: ['ADJUSTMENT', 'REVALUE'] }, bucket: 'sellable', date: inRange }, select: { value: true } }),
     db.stockMovement.findMany({ where: { type: 'NEGATIVE_STOCK_COGS_ADJUSTMENT', bucket: 'sellable', date: inRange, note: { startsWith: 'Imported opening stock cost adjusted' } }, select: { value: true } }),
+    db.payroll.findMany({ where: { paymentStatus: 'paid', paymentDate: inRange }, select: { basicSalary: true } }),
   ]);
 
   const salesTotal = sum(sales.map(s => s.total));
@@ -111,7 +112,8 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
   const purchaseReturn = sum(rets.filter(r => r.kind === 'purchase').map(r => r.totalAmount));
   // Stock audits and cost revaluations do not move cash, but their signed
   // inventory value change is an expense (or expense credit) in account 6100.
-  const expense = round2(sum(expenses.filter(e => !e.capitalized).map(e => e.amount)) - sum(stockAdjustments.map(m => m.value)));
+  const payrollExpense = sum(paidPayrolls.map(p => p.basicSalary));
+  const expense = round2(sum(expenses.filter(e => !e.capitalized).map(e => e.amount)) + payrollExpense - sum(stockAdjustments.map(m => m.value)));
 
   // Other cost per bag is capitalized into purchase inventory and retained as
   // a separate report metric; sale item COGS already includes its unit cost.

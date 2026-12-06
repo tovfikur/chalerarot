@@ -111,7 +111,7 @@ const d = {
     expenseDashboard:'খরচের হিসাব', operationExpense:'অপারেশন খরচ', allExpenses:'সকল খরচ', voucherNo:'ভাউচার নং', expenseKind:'খরচের ধরন', expenseCategory:'খরচের ক্যাটাগরি', paymentMethod:'প্রদান পদ্ধতি', payerName:'প্রদানকারীর নাম (ঐচ্ছিক)', responsiblePerson:'দায়িত্বপ্রাপ্ত ব্যক্তি (ঐচ্ছিক)', saveBtn:'সংরক্ষণ করুন', reports:'রিপোর্ট', office:'অফিস',
     bulkUpload:'বাল্ক আপলোড', bulkProductUpload:'বাল্ক পণ্য আপলোড', bulkCustomerUpload:'বাল্ক কাস্টমার আপলোড', bulkVendorUpload:'বাল্ক সরবরাহকারী আপলোড',
     downloadTemplate:'টেমপ্লেট ডাউনলোড', pasteCsvOrChoose:'CSV ফাইল বা টেক্সট পেস্ট করুন', parseAndPreview:'যাচাই ও প্রিভিউ', uploadNow:'আপলোড সম্পন্ন করুন',
-    validRows:'বৈধ রেকর্ড', invalidRows:'ত্রুটিপূর্ণ রেকর্ড', totalRecords:'মোট রেকর্ড' },
+    validRows:'বৈধ রেকর্ড', invalidRows:'ত্রুটিপূর্ণ রেকর্ড', totalRecords:'মোট রেকর্ড', payroll:'পেরোল' },
   en: { home:'Home', sale:'Sales', purchase:'Purchase', accounts:'Accounts', accountsLabel:'Accounts', more:'More', products:'Products', customers:'Customers', vendors:'Vendors',
     receivable:'Receivable', payable:'Payable', profit:'Profit', stock:'Stock', todaySale:"Today's Sales", todayCollect:"Today's Collection", todayProfit:"Today's Profit",
     totalDue:'Total Receivable', totalPayable:'Total Payable', doSale:'New Sale', doPurchase:'New Purchase', collect:'Receive Money', pay:'Pay Money',
@@ -223,7 +223,7 @@ const d = {
     expenseDashboard:'Expenses', operationExpense:'Operational Expense', allExpenses:'All Expenses', voucherNo:'Voucher No', expenseKind:'Expense Type', expenseCategory:'Expense Category', paymentMethod:'Payment Method', payerName:'Payer Name (Optional)', responsiblePerson:'Responsible Person (Optional)', saveBtn:'Save', reports:'Reports', office:'Office',
     bulkUpload:'Bulk Upload', bulkProductUpload:'Bulk Product Upload', bulkCustomerUpload:'Bulk Customer Upload', bulkVendorUpload:'Bulk Vendor Upload',
     downloadTemplate:'Download Template', pasteCsvOrChoose:'Select CSV file or paste text', parseAndPreview:'Parse & Preview', uploadNow:'Upload Now',
-    validRows:'Valid Records', invalidRows:'Invalid Records', totalRecords:'Total Records' },
+    validRows:'Valid Records', invalidRows:'Invalid Records', totalRecords:'Total Records', payroll:'Payroll' },
 };
 export type Key = keyof typeof d.bn;
 export const tr = (l: Lang, k: Key) => d[l][k];

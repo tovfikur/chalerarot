@@ -352,6 +352,147 @@ export const api = {
 
   gsearch: (q: string, limit?: number) =>
     req<GSearchRes>(`/search?q=${encodeURIComponent(q)}${limit ? `&limit=${limit}` : ''}`),
+
+  // Payroll Management
+  payrollEmployees: () => req<EmployeeRow[]>('/payroll/employees'),
+  createEmployee: (body: { name: string; phone: string; address?: string; basicSalary: number; isActive?: boolean }) =>
+    req<EmployeeRow>('/payroll/employees', { method: 'POST', body: JSON.stringify(body) }),
+  updateEmployee: (id: string, body: { name: string; phone: string; address?: string; basicSalary: number; isActive?: boolean }) =>
+    req<EmployeeRow>(`/payroll/employees/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  toggleEmployeeStatus: (id: string, isActive: boolean) =>
+    req<EmployeeRow>(`/payroll/employees/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+  payrollLoans: (params?: { employeeId?: string; status?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.employeeId) q.set('employeeId', params.employeeId);
+    if (params?.status) q.set('status', params.status);
+    const qs = q.toString();
+    return req<EmployeeLoanRow[]>(`/payroll/loans${qs ? `?${qs}` : ''}`);
+  },
+  createEmployeeLoan: (body: {
+    employeeId: string;
+    disbursementAccountId: string;
+    loanDate: string;
+    loanAmount: number;
+    monthlyInstallment: number;
+    description?: string;
+    requestId?: string;
+  }) => req<EmployeeLoanRow>('/payroll/loans', { method: 'POST', body: JSON.stringify(body) }),
+  payrollMonthly: (month: number, year: number) =>
+    req<PayrollMonthlyRes>(`/payroll/monthly?month=${month}&year=${year}`),
+  payrollHistory: (month: number, year: number) =>
+    req<PayrollMonthlyRes>(`/payroll/history?month=${month}&year=${year}`),
+  generatePayroll: (month: number, year: number) =>
+    req<PayrollMonthlyRes & { createdCount: number; skippedCount: number }>('/payroll/generate', {
+      method: 'POST',
+      body: JSON.stringify({ month, year }),
+    }),
+  payPayroll: (id: string, body: { paymentAccountId: string; paymentDate: string }) =>
+    req<PayrollRecordRow>(`/payroll/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
+  payAllPayroll: (body: { month: number; year: number; paymentAccountId: string; paymentDate: string; requestId?: string }) =>
+    req<PayrollMonthlyRes & { batch: PayrollBatchInfo; paidCount: number; totalPaid: number }>('/payroll/pay-all', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+};
+
+export type EmployeeRow = {
+  id: string;
+  employeeCode: string;
+  name: string;
+  phone: string;
+  address: string;
+  basicSalary: number;
+  isActive: boolean;
+  outstandingLoan: number;
+  activeLoansCount: number;
+  totalMonthlyInstallment: number;
+  hasRecords: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type EmployeeLoanAdjustmentInfo = {
+  id: string;
+  employeeId: string;
+  employeeLoanId: string;
+  payrollId: string;
+  installmentAmount: number;
+  adjustmentDate: string;
+  accountingReference?: string | null;
+  payroll?: { payrollNumber: string; payrollMonth: number; payrollYear: number; paymentVoucherNo?: string | null };
+  employeeLoan?: { id: string; loanNumber: string; invoiceNumber: string; remainingBalance: number };
+};
+
+export type EmployeeLoanRow = {
+  id: string;
+  loanNumber: string;
+  invoiceNumber: string;
+  employeeId: string;
+  loanDate: string;
+  loanAmount: number;
+  monthlyInstallment: number;
+  loanDurationMonths?: number | null;
+  disbursementAccountId: string;
+  totalAdjusted: number;
+  remainingBalance: number;
+  status: 'pending' | 'approved' | 'disbursed' | 'completed' | string;
+  description?: string | null;
+  movementTransactionNo?: string | null;
+  createdAt?: string;
+  employee: { id: string; employeeCode: string; name: string; phone: string; isActive: boolean };
+  disbursementAccount: { id: string; name: string; type: string };
+  adjustments?: EmployeeLoanAdjustmentInfo[];
+};
+
+export type PayrollRecordRow = {
+  id: string;
+  payrollNumber: string;
+  employeeId: string;
+  payrollMonth: number;
+  payrollYear: number;
+  basicSalary: number;
+  loanAdjustment: number;
+  netSalary: number;
+  paymentStatus: 'pending' | 'paid' | 'partially_paid' | 'cancelled' | string;
+  paymentAccountId?: string | null;
+  paymentDate?: string | null;
+  paymentVoucherNo?: string | null;
+  paymentReference?: string | null;
+  batchId?: string | null;
+  employee: { id: string; employeeCode: string; name: string; phone: string; address?: string | null; isActive: boolean };
+  paymentAccount?: { id: string; name: string; type: string } | null;
+  batch?: { id: string; batchNumber: string } | null;
+  loanAdjustments?: EmployeeLoanAdjustmentInfo[];
+};
+
+export type PayrollBatchInfo = {
+  id: string;
+  batchNumber: string;
+  payrollMonth: number;
+  payrollYear: number;
+  paymentDate: string;
+  paymentAccountId: string;
+  totalAmount: number;
+  totalEmployees: number;
+  status: string;
+};
+
+export type PayrollMonthlyRes = {
+  month: number;
+  year: number;
+  hasAnyPayroll: boolean;
+  activeEmployeesCount: number;
+  records: PayrollRecordRow[];
+  summary: {
+    totalEmployees: number;
+    paidCount: number;
+    pendingCount: number;
+    totalBasicSalary: number;
+    totalLoanAdjustment: number;
+    totalNetSalary: number;
+    totalPaid: number;
+    totalPending: number;
+  };
 };
 
 export type GSearchInvoice = {

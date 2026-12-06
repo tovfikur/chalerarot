@@ -67,6 +67,7 @@ export const icons = {
   office: 'domain',
   report: 'file-chart-outline',
   expense: 'wallet-outline',
+  payroll: 'cash-multiple',
   lock: 'lock-outline',
   unlock: 'lock-open-outline',
   phone: 'phone',

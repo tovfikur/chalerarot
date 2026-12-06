@@ -35,6 +35,7 @@ const ledgerAccountCode = (name: string) => {
   if (name === 'Supplier advances') return '1110';
   if (name === 'Labour Advances') return '1120';
   if (name === 'Landing Cost Advances') return '1121';
+  if (name === 'Employee Loan Receivable') return '1125';
   if (name === 'Inventory') return '1200';
   if (name === 'Accounts payable') return '2000';
   if (name === 'Landing Cost Payable') return '2020';
@@ -43,6 +44,7 @@ const ledgerAccountCode = (name: string) => {
   if (name === 'Sales revenue') return '4000';
   if (name === 'Sales returns') return '4100';
   if (name === 'Cost of goods sold') return '5000';
+  if (name === 'Salary Expense') return '6050';
   if (name.startsWith('Operating expense')) return '6000';
   if (name === 'Inventory adjustments') return '6100';
   if (name.startsWith('Owner drawings')) return '3200';
@@ -60,7 +62,7 @@ reports.get('/balance-sheet', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'A valid as-of date is required' });
   }
   const asOf = requestedAsOf ?? todayStr();
-  const [accounts, movements, stock, customers, sales, cPays, sReturns, vendors, purchases, vPays, pReturns, landedExpenses, labourAdvances, landingAdvances] = await Promise.all([
+  const [accounts, movements, stock, customers, sales, cPays, sReturns, vendors, purchases, vPays, pReturns, landedExpenses, labourAdvances, landingAdvances, employeeLoansAsOf, employeeLoanAdjAsOf] = await Promise.all([
     db.moneyAccount.findMany({ select: { id: true, openingBalance: true, openingDate: true, type: true } }),
     db.moneyMovement.findMany({ where: { active: true, date: { lte: asOf } }, select: { moneyAccountId: true, method: true, direction: true, amount: true } }),
     db.stockMovement.findMany({ where: { date: { lte: asOf }, bucket: 'sellable' } }),
@@ -73,6 +75,8 @@ reports.get('/balance-sheet', async (req: Request, res: Response) => {
     db.expense.findMany({ where: { capitalized: true, deletedAt: null, date: { lte: asOf } }, select: { id: true, amount: true, landingType: true, capitalized: true, customName: true, note: true } }),
     db.labourAdvance.findMany({ where: { date: { lte: asOf }, memoOnly: false }, select: { amount: true, appliedAmount: true } }),
     db.landingAdvance.findMany({ where: { date: { lte: asOf } }, select: { landingType: true, amount: true } }),
+    db.employeeLoan.findMany({ where: { loanDate: { lte: asOf }, status: { in: ['disbursed', 'completed'] } }, select: { loanAmount: true } }),
+    db.employeeLoanAdjustment.findMany({ where: { adjustmentDate: { lte: asOf } }, select: { installmentAmount: true } }),
   ]);
   const landedExpenseIds = new Set(landedExpenses.map(expense => expense.id));
   const landedMovements = landedExpenses.length ? await db.moneyMovement.findMany({ where: { sourceType: 'expense', active: true, date: { lte: asOf } }, select: { sourceId: true, amount: true } }) : [];
@@ -100,6 +104,7 @@ reports.get('/balance-sheet', async (req: Request, res: Response) => {
   for (const type of Object.keys(landingPayableByType) as LandingCostType[]) landingPayableByType[type] = Math.max(0, +((landingPayableByType[type] - landingAdvanceByType[type]).toFixed(2)));
   const adjustedLandingCostPayable = Object.values(landingPayableByType).reduce((total, amount) => total + amount, 0);
   const labourAdvanceBalance = +labourAdvances.reduce((total, a) => total + a.amount - a.appliedAmount, 0).toFixed(2);
+  const employeeLoanBalance = +Math.max(0, employeeLoansAsOf.reduce((s, l) => s + l.loanAmount, 0) - employeeLoanAdjAsOf.reduce((s, a) => s + a.installmentAmount, 0)).toFixed(2);
   const accountBalance = (type: string) => {
     const typedAccounts = accounts.filter(a => a.type === type);
     const legacyMovements = movements.filter(m => !m.moneyAccountId && m.method === type);
@@ -141,7 +146,7 @@ reports.get('/balance-sheet', async (req: Request, res: Response) => {
   const payables = vendorPayableBase + Math.max(0, -payableAdjustment);
   const inventory = stock.reduce((t, x) => t + x.value, 0) + delta(code => code === '1200');
   const payablesFinal = payables;
-  const otherAssets = delta((code, _name, type, moneyType) => type === 'asset' && !moneyType && !['1090', '1091', '1092', '1093', '1094', '1100', '1110', '1120', '1121', '1200'].includes(code)) + labourAdvanceBalance + landingAdvanceAsset;
+  const otherAssets = delta((code, _name, type, moneyType) => type === 'asset' && !moneyType && !['1090', '1091', '1092', '1093', '1094', '1100', '1110', '1120', '1121', '1125', '1200'].includes(code)) + labourAdvanceBalance + landingAdvanceAsset + employeeLoanBalance;
   const otherLiabilities = -delta((code, _name, type) => type === 'liability' && code !== '2000') + adjustedLandingCostPayable;
   const assets = (cash ?? 0) + bankAndLegacyMoney + receivables + supplierAdvances + inventory + otherAssets;
   const totalLiabilities = payablesFinal + customerCredits + otherLiabilities;
@@ -188,6 +193,7 @@ reports.get('/balance-sheet', async (req: Request, res: Response) => {
       ...(supplierAdvances ? [dynamicBalance('1110', 'Supplier advances', 'asset', supplierAdvances)] : []),
       ...(labourAdvanceBalance ? [dynamicBalance('1120', 'Labour Advances', 'asset', labourAdvanceBalance)] : []),
       ...(landingAdvanceAsset ? [dynamicBalance('1121', 'Landing Cost Advances', 'asset', landingAdvanceAsset)] : []),
+      ...(employeeLoanBalance ? [dynamicBalance('1125', 'Employee Loan Receivable', 'asset', employeeLoanBalance)] : []),
       ...(inventory ? [dynamicBalance('1200', 'Inventory', 'asset', inventory)] : []),
     ].sort((a, b) => a.code.localeCompare(b.code)),
     liabilities: [
@@ -345,7 +351,7 @@ async function computeAdvancePostings(to: string): Promise<AdvancePostings> {
 }
 
 async function deriveJournalRows(from: string, to: string) {
-  const [sales, purchases, expenses, returns, payments, accounts, customers, vendors, stockAdjustments, savedEntries, linkedCashAccounts, labourCosts, labourPayments, labourAdvances] = await Promise.all([
+  const [sales, purchases, expenses, returns, payments, accounts, customers, vendors, stockAdjustments, savedEntries, linkedCashAccounts, labourCosts, labourPayments, labourAdvances, paidPayrolls] = await Promise.all([
     db.sale.findMany({ where: { date: { gte: from, lte: to } }, include: { items: true } }),
     db.purchase.findMany({ where: { date: { gte: from, lte: to } }, include: { items: true } }),
     db.expense.findMany({ where: { deletedAt: null, OR: [{ date: { gte: from, lte: to } }, { capitalized: true, date: { lte: to } }] } }),
@@ -360,6 +366,7 @@ async function deriveJournalRows(from: string, to: string) {
     db.labourCost.findMany({ where: { date: { gte: from, lte: to } }, include: { labourer: { select: { name: true } } } }),
     db.labourPayment.findMany({ where: { date: { gte: from, lte: to }, memoOnly: false }, include: { labourer: { select: { name: true } }, moneyAccount: { select: { id: true, name: true, type: true } } } }),
     db.labourAdvance.findMany({ where: { date: { gte: from, lte: to }, memoOnly: false }, include: { labourer: { select: { name: true } }, moneyAccount: { select: { id: true, name: true, type: true } } } }),
+    db.payroll.findMany({ where: { paymentStatus: 'paid', paymentDate: { gte: from, lte: to } }, include: { employee: { select: { name: true, employeeCode: true } }, paymentAccount: { select: { id: true, name: true, type: true } } } }),
   ]);
   const linkedName = new Map(linkedCashAccounts.map(a => [a.moneyAccountId!, a.name]));
   const cashLedgerName = (a?: { id?: string; name: string; type: string } | null) => a?.id ? linkedName.get(a.id) ?? moneyAccountLedgerName(a) : moneyAccountLedgerName(a);
@@ -524,11 +531,22 @@ async function deriveJournalRows(from: string, to: string) {
     else if (m.sourceType === 'transferOut') add(m.date, ref, cashAccount, 'Account transfer out', 0, m.amount);
     else if (m.sourceType === 'transferIn') add(m.date, ref, cashAccount, 'Account transfer in', m.amount, 0);
     else if (m.sourceType === 'landingAdvance') { add(m.date, ref, 'Landing Cost Advances', 'Landing cost advance', m.amount, 0); add(m.date, ref, cashAccount, 'Landing cost advance', 0, m.amount); }
+    else if (m.sourceType === 'employeeLoan') { add(m.date, ref, 'Employee Loan Receivable', m.note || 'Employee loan disbursement', m.amount, 0); add(m.date, ref, cashAccount, m.note || 'Employee loan disbursement', 0, m.amount); }
+    else if (m.sourceType === 'payrollPayment') continue; // payroll record below posts the full salary + loan recovery entry
     else if (m.sourceType === 'openingAdjust') {
       if (m.direction === 'in') { add(m.date, ref, cashAccount, 'Opening balance adjustment', m.amount, 0); add(m.date, ref, 'Owner equity', 'Opening balance adjustment', 0, m.amount); }
       else { add(m.date, ref, 'Owner equity', 'Opening balance adjustment', m.amount, 0); add(m.date, ref, cashAccount, 'Opening balance adjustment', 0, m.amount); }
     } else if (m.sourceType === 'deposit') { add(m.date, ref, cashAccount, 'External deposit', m.amount, 0); add(m.date, ref, 'Owner equity', 'External deposit / other income', 0, m.amount); }
     else if (m.sourceType === 'withdrawal') { add(m.date, ref, 'Owner drawings / other expense', 'External withdrawal', m.amount, 0); add(m.date, ref, cashAccount, 'External withdrawal', 0, m.amount); }
+  }
+  for (const pr of paidPayrolls) {
+    if (!pr.paymentDate) continue;
+    const ref = pr.paymentVoucherNo ?? pr.payrollNumber;
+    const payAccount = cashLedgerName(pr.paymentAccount);
+    const desc = `Salary payment · ${pr.employee.employeeCode} ${pr.employee.name} (${pr.payrollYear}-${String(pr.payrollMonth).padStart(2, '0')})`;
+    add(pr.paymentDate, ref, 'Salary Expense', desc, pr.basicSalary, 0);
+    if (pr.netSalary > 0) add(pr.paymentDate, ref, payAccount, desc, 0, pr.netSalary);
+    if (pr.loanAdjustment > 0) add(pr.paymentDate, ref, 'Employee Loan Receivable', `Loan installment recovery · ${pr.employee.name}`, 0, pr.loanAdjustment);
   }
   for (const entry of savedEntries) for (const line of entry.lines) {
     const row = { date: entry.date, reference: entry.entryNo, account: line.account.name, accountId: line.accountId, description: `${entry.memo}${line.description ? ` · ${line.description}` : ''}`, debit: +line.debit.toFixed(2), credit: +line.credit.toFixed(2), journalNo: '', sequence: 0, entryId: entry.id, editable: entry.sourceType === 'manual', sourceType: entry.sourceType, sourceId: entry.sourceId, sourceRef: entry.sourceRef };
@@ -768,12 +786,12 @@ reports.get('/cashflow', async (req: Request, res: Response) => {
   const supplierPayments = amount(['purchase', 'vendorPayment'], 'out');
   const landedIds = new Set(landedCostRows.map(e => e.id));
   const inventoryCostPayments = period.filter(m => (m.sourceType === 'landingAdvance' || (m.sourceType === 'expense' && linkedLandedExpenseId(m.sourceId, landedIds))) && m.direction === 'out').reduce((total, m) => total + m.amount, 0);
-  const expensePayments = amount(['expense'], 'out') - inventoryCostPayments;
+  const expensePayments = amount(['expense', 'payrollPayment'], 'out') - inventoryCostPayments;
   const returnInflows = amount(['saleReturn', 'purchaseReturn'], 'in');
   const returnOutflows = amount(['saleReturn', 'purchaseReturn'], 'out');
   const openingDeposits = accounts.filter(a => a.openingDate && a.openingDate >= from && a.openingDate <= to).reduce((total, a) => total + a.openingBalance, 0);
   const otherInflows = amount(['deposit', 'openingAdjust'], 'in') + openingDeposits + Math.max(0, journalCashDeltaPeriod);
-  const otherOutflows = amount(['withdrawal', 'houseExpense', 'openingAdjust'], 'out') + Math.max(0, -journalCashDeltaPeriod);
+  const otherOutflows = amount(['withdrawal', 'houseExpense', 'openingAdjust', 'employeeLoan'], 'out') + Math.max(0, -journalCashDeltaPeriod);
   const operatingInflows = customerReceipts + returnInflows + otherInflows;
   const operatingOutflows = supplierPayments + inventoryCostPayments + expensePayments + returnOutflows + otherOutflows;
   const netCashFlow = Math.round((operatingInflows - operatingOutflows) * 100) / 100;

@@ -1,0 +1,705 @@
+import { Router, Request, Response } from 'express';
+import { db } from '../db';
+import { accountBalance, isAccountType, lockAccount, recordMovement } from '../money';
+import { seedChart } from './accounting';
+import { businessToday } from '../units';
+import type { TxClient } from './transactions';
+
+export const payroll = Router();
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const validDate = (v: unknown): v is string =>
+  typeof v === 'string' && DATE_RE.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
+const toEnDigits = (s: string) =>
+  s.replace(/[\u09E6-\u09EF]/g, ch => String(ch.charCodeAt(0) - 0x09e6));
+const normalizePhone = (v: unknown): string =>
+  typeof v === 'string' ? toEnDigits(v).trim() : '';
+const isValidPhone = (phone: string): boolean => /^[+0-9 ()-]{6,25}$/.test(phone);
+const num = (v: unknown): number => {
+  const n = typeof v === 'number' ? v : Number(typeof v === 'string' ? toEnDigits(v).trim() : NaN);
+  return Number.isFinite(n) ? n : NaN;
+};
+
+const fail = (res: Response, status: number, error: string, code: string, extra?: Record<string, unknown>) =>
+  res.status(status).json({ error, code, ...extra });
+
+async function nextSequenceNumber(t: TxClient, prefix: string, existingMax: string | null | undefined, digits = 4): Promise<string> {
+  const m = existingMax?.match(/(\d+)$/);
+  const next = (m ? parseInt(m[1], 10) : 0) + 1;
+  return `${prefix}${String(next).padStart(digits, '0')}`;
+}
+
+async function nextEmployeeCode(t: TxClient): Promise<string> {
+  const last = await t.employee.findFirst({ orderBy: { employeeCode: 'desc' }, select: { employeeCode: true } });
+  return nextSequenceNumber(t, 'EMP-', last?.employeeCode, 4);
+}
+
+async function nextLoanNumbers(t: TxClient, year: string): Promise<{ loanNumber: string; invoiceNumber: string }> {
+  const loanPrefix = `LN-${year}-`;
+  const invPrefix = `ELV-${year}-`;
+  const [lastLoan, lastInv] = await Promise.all([
+    t.employeeLoan.findFirst({ where: { loanNumber: { startsWith: loanPrefix } }, orderBy: { loanNumber: 'desc' }, select: { loanNumber: true } }),
+    t.employeeLoan.findFirst({ where: { invoiceNumber: { startsWith: invPrefix } }, orderBy: { invoiceNumber: 'desc' }, select: { invoiceNumber: true } }),
+  ]);
+  return {
+    loanNumber: await nextSequenceNumber(t, loanPrefix, lastLoan?.loanNumber, 4),
+    invoiceNumber: await nextSequenceNumber(t, invPrefix, lastInv?.invoiceNumber, 4),
+  };
+}
+
+async function nextPayrollNumber(t: TxClient, year: number, month: number): Promise<string> {
+  const prefix = `PR-${year}${String(month).padStart(2, '0')}-`;
+  const last = await t.payroll.findFirst({ where: { payrollNumber: { startsWith: prefix } }, orderBy: { payrollNumber: 'desc' }, select: { payrollNumber: true } });
+  return nextSequenceNumber(t, prefix, last?.payrollNumber, 4);
+}
+
+async function nextPaymentVoucherNo(t: TxClient, year: number, month: number): Promise<string> {
+  const prefix = `SPV-${year}${String(month).padStart(2, '0')}-`;
+  const last = await t.payroll.findFirst({ where: { paymentVoucherNo: { startsWith: prefix } }, orderBy: { paymentVoucherNo: 'desc' }, select: { paymentVoucherNo: true } });
+  return nextSequenceNumber(t, prefix, last?.paymentVoucherNo, 4);
+}
+
+async function nextBatchNumber(t: TxClient, year: number, month: number): Promise<string> {
+  const prefix = `PB-${year}${String(month).padStart(2, '0')}-`;
+  const last = await t.payrollPaymentBatch.findFirst({ where: { batchNumber: { startsWith: prefix } }, orderBy: { batchNumber: 'desc' }, select: { batchNumber: true } });
+  return nextSequenceNumber(t, prefix, last?.batchNumber, 4);
+}
+
+/**
+ * FIFO loan installment plan for an employee, capped so total deduction never
+ * exceeds the employee's basic salary (netSalary >= 0) and each loan deduction
+ * never exceeds that loan's remainingBalance.
+ */
+function planLoanAdjustments(
+  activeLoans: Array<{ id: string; loanNumber: string; monthlyInstallment: number; remainingBalance: number }>,
+  maxDeduction: number,
+): { totalAdjustment: number; allocations: Array<{ loanId: string; loanNumber: string; amount: number }> } {
+  let cap = Math.max(0, round2(maxDeduction));
+  let totalAdjustment = 0;
+  const allocations: Array<{ loanId: string; loanNumber: string; amount: number }> = [];
+  for (const loan of activeLoans) {
+    if (cap <= 0) break;
+    const eligible = round2(Math.min(loan.monthlyInstallment, loan.remainingBalance));
+    if (eligible <= 0) continue;
+    const take = round2(Math.min(eligible, cap));
+    if (take <= 0) continue;
+    allocations.push({ loanId: loan.id, loanNumber: loan.loanNumber, amount: take });
+    totalAdjustment = round2(totalAdjustment + take);
+    cap = round2(cap - take);
+  }
+  return { totalAdjustment, allocations };
+}
+
+// ---------------------------------------------------------------------------
+// 1. EMPLOYEES
+// ---------------------------------------------------------------------------
+
+payroll.get('/employees', async (_req: Request, res: Response) => {
+  const employees = await db.employee.findMany({
+    orderBy: [{ isActive: 'desc' }, { employeeCode: 'asc' }],
+    include: {
+      loans: {
+        where: { status: 'disbursed', remainingBalance: { gt: 0 } },
+        select: { id: true, loanNumber: true, loanAmount: true, monthlyInstallment: true, remainingBalance: true },
+        orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
+      },
+      _count: { select: { loans: true, payrolls: true } },
+    },
+  });
+  res.json(employees.map(emp => {
+    const outstandingLoan = round2(emp.loans.reduce((s, l) => s + l.remainingBalance, 0));
+    const totalMonthlyInstallment = round2(emp.loans.reduce((s, l) => s + Math.min(l.monthlyInstallment, l.remainingBalance), 0));
+    return {
+      id: emp.id,
+      employeeCode: emp.employeeCode,
+      name: emp.name,
+      phone: emp.phone,
+      address: emp.address ?? '',
+      basicSalary: emp.basicSalary,
+      isActive: emp.isActive,
+      outstandingLoan,
+      activeLoansCount: emp.loans.length,
+      totalMonthlyInstallment,
+      hasRecords: emp._count.loans > 0 || emp._count.payrolls > 0,
+      createdAt: emp.createdAt,
+      updatedAt: emp.updatedAt,
+    };
+  }));
+});
+
+payroll.post('/employees', async (req: Request, res: Response) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const phone = normalizePhone(req.body?.phone);
+  const address = typeof req.body?.address === 'string' ? req.body.address.trim() : '';
+  const basicSalary = round2(num(req.body?.basicSalary));
+  const isActive = req.body?.isActive === undefined ? true : Boolean(req.body.isActive);
+
+  if (!name || name.length > 120) return fail(res, 400, 'Employee name is required.', 'INVALID_NAME');
+  if (!phone || !isValidPhone(phone)) return fail(res, 400, 'A valid phone number is required.', 'INVALID_PHONE');
+  if (!Number.isFinite(basicSalary) || basicSalary <= 0) return fail(res, 400, 'Basic salary must be a positive amount.', 'INVALID_SALARY');
+
+  try {
+    const created = await db.$transaction(async t => {
+      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('chalarot-employee-create'))`;
+      const dup = await t.employee.findFirst({ where: { phone } });
+      if (dup) throw Object.assign(new Error('An employee with this phone number already exists.'), { status: 409, code: 'DUPLICATE_PHONE' });
+      const employeeCode = await nextEmployeeCode(t);
+      return t.employee.create({
+        data: { employeeCode, name, phone, address: address || null, basicSalary, isActive },
+      });
+    });
+    res.status(201).json(created);
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string };
+    fail(res, err.status ?? 500, err.message ?? 'Could not create employee.', err.code ?? 'INTERNAL_ERROR');
+  }
+});
+
+payroll.put('/employees/:id', async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const phone = normalizePhone(req.body?.phone);
+  const address = typeof req.body?.address === 'string' ? req.body.address.trim() : '';
+  const basicSalary = round2(num(req.body?.basicSalary));
+  const isActive = req.body?.isActive === undefined ? undefined : Boolean(req.body.isActive);
+
+  if (!name || name.length > 120) return fail(res, 400, 'Employee name is required.', 'INVALID_NAME');
+  if (!phone || !isValidPhone(phone)) return fail(res, 400, 'A valid phone number is required.', 'INVALID_PHONE');
+  if (!Number.isFinite(basicSalary) || basicSalary <= 0) return fail(res, 400, 'Basic salary must be a positive amount.', 'INVALID_SALARY');
+
+  try {
+    const updated = await db.$transaction(async t => {
+      const existing = await t.employee.findUnique({ where: { id } });
+      if (!existing) throw Object.assign(new Error('Employee not found.'), { status: 404, code: 'NOT_FOUND' });
+      const dup = await t.employee.findFirst({ where: { phone, id: { not: id } } });
+      if (dup) throw Object.assign(new Error('Another employee already uses this phone number.'), { status: 409, code: 'DUPLICATE_PHONE' });
+      return t.employee.update({
+        where: { id },
+        data: { name, phone, address: address || null, basicSalary, ...(isActive === undefined ? {} : { isActive }) },
+      });
+    });
+    res.json(updated);
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string };
+    fail(res, err.status ?? 500, err.message ?? 'Could not update employee.', err.code ?? 'INTERNAL_ERROR');
+  }
+});
+
+payroll.patch('/employees/:id/status', async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  if (typeof req.body?.isActive !== 'boolean') return fail(res, 400, 'isActive boolean is required.', 'INVALID_INPUT');
+  const existing = await db.employee.findUnique({ where: { id } });
+  if (!existing) return fail(res, 404, 'Employee not found.', 'NOT_FOUND');
+  const updated = await db.employee.update({ where: { id }, data: { isActive: req.body.isActive } });
+  res.json(updated);
+});
+
+// ---------------------------------------------------------------------------
+// 2. EMPLOYEE LOANS
+// ---------------------------------------------------------------------------
+
+payroll.get('/loans', async (req: Request, res: Response) => {
+  const employeeId = typeof req.query.employeeId === 'string' && req.query.employeeId.trim() ? req.query.employeeId.trim() : undefined;
+  const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim() : undefined;
+  const loans = await db.employeeLoan.findMany({
+    where: {
+      ...(employeeId ? { employeeId } : {}),
+      ...(status ? { status } : {}),
+    },
+    orderBy: [{ loanDate: 'desc' }, { createdAt: 'desc' }],
+    include: {
+      employee: { select: { id: true, employeeCode: true, name: true, phone: true, isActive: true } },
+      disbursementAccount: { select: { id: true, name: true, type: true } },
+      adjustments: {
+        orderBy: [{ adjustmentDate: 'desc' }, { createdAt: 'desc' }],
+        include: { payroll: { select: { payrollNumber: true, payrollMonth: true, payrollYear: true, paymentVoucherNo: true } } },
+      },
+    },
+  });
+  res.json(loans);
+});
+
+payroll.post('/loans', async (req: Request, res: Response) => {
+  const employeeId = typeof req.body?.employeeId === 'string' ? req.body.employeeId.trim() : '';
+  const disbursementAccountId = typeof req.body?.disbursementAccountId === 'string' ? req.body.disbursementAccountId.trim() : '';
+  const loanDate = validDate(req.body?.loanDate) ? req.body.loanDate : businessToday();
+  const loanAmount = round2(num(req.body?.loanAmount));
+  const monthlyInstallment = round2(num(req.body?.monthlyInstallment));
+  const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+  const requestId = typeof req.body?.requestId === 'string' && req.body.requestId.trim().length >= 8 ? req.body.requestId.trim() : undefined;
+
+  if (!employeeId) return fail(res, 400, 'Employee is required.', 'INVALID_EMPLOYEE');
+  if (!disbursementAccountId) return fail(res, 400, 'Disbursement account is required.', 'INVALID_ACCOUNT');
+  if (!Number.isFinite(loanAmount) || loanAmount <= 0) return fail(res, 400, 'Loan amount must be positive.', 'INVALID_AMOUNT');
+  if (!Number.isFinite(monthlyInstallment) || monthlyInstallment <= 0) return fail(res, 400, 'Monthly installment must be positive.', 'INVALID_INSTALLMENT');
+  if (monthlyInstallment > loanAmount) return fail(res, 400, 'Monthly installment cannot exceed the total loan amount.', 'INSTALLMENT_EXCEEDS_LOAN');
+
+  try {
+    await seedChart();
+    const created = await db.$transaction(async t => {
+      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('chalarot-employee-loan-create'))`;
+      if (requestId) {
+        const existing = await t.employeeLoan.findUnique({
+          where: { requestId },
+          include: {
+            employee: { select: { id: true, employeeCode: true, name: true, phone: true, isActive: true } },
+            disbursementAccount: { select: { id: true, name: true, type: true } },
+          },
+        });
+        if (existing) return existing;
+      }
+
+      const employee = await t.employee.findUnique({ where: { id: employeeId } });
+      if (!employee) throw Object.assign(new Error('Employee not found.'), { status: 404, code: 'NOT_FOUND' });
+      if (!employee.isActive) throw Object.assign(new Error('Cannot disburse loan to an inactive employee.'), { status: 400, code: 'EMPLOYEE_INACTIVE' });
+
+      await lockAccount(t, disbursementAccountId);
+      const account = await t.moneyAccount.findUnique({ where: { id: disbursementAccountId } });
+      if (!account || !account.active) throw Object.assign(new Error('Selected account is unavailable.'), { status: 400, code: 'ACCOUNT_UNAVAILABLE' });
+      if (!isAccountType(account.type)) throw Object.assign(new Error('Only cash and bank accounts can be used.'), { status: 400, code: 'ACCOUNT_UNAVAILABLE' });
+
+      const available = round2(await accountBalance(t, disbursementAccountId));
+      if (available < loanAmount) {
+        throw Object.assign(new Error(`Insufficient account balance. Available: ৳${available.toFixed(2)}, Required: ৳${loanAmount.toFixed(2)}`), {
+          status: 400,
+          code: 'INSUFFICIENT_FUNDS',
+          available,
+          required: loanAmount,
+        });
+      }
+
+      const year = loanDate.slice(0, 4);
+      const { loanNumber, invoiceNumber } = await nextLoanNumbers(t, year);
+      const loanDurationMonths = Math.ceil(loanAmount / monthlyInstallment);
+
+      const loan = await t.employeeLoan.create({
+        data: {
+          loanNumber,
+          invoiceNumber,
+          employeeId: employee.id,
+          loanDate,
+          loanAmount,
+          monthlyInstallment,
+          loanDurationMonths,
+          disbursementAccountId: account.id,
+          totalAdjusted: 0,
+          remainingBalance: loanAmount,
+          status: 'disbursed',
+          description: description || null,
+          requestId: requestId ?? null,
+        },
+      });
+
+      await recordMovement(t, {
+        accountId: account.id,
+        method: account.type,
+        direction: 'out',
+        amount: loanAmount,
+        date: loanDate,
+        sourceType: 'employeeLoan',
+        sourceId: loan.id,
+        note: `${invoiceNumber} · ${employee.employeeCode} ${employee.name}${description ? ` · ${description}` : ''}`,
+      });
+      const movement = await t.moneyMovement.findUnique({
+        where: { sourceType_sourceId: { sourceType: 'employeeLoan', sourceId: loan.id } },
+        select: { transactionNo: true },
+      });
+
+      return t.employeeLoan.update({
+        where: { id: loan.id },
+        data: { movementTransactionNo: movement?.transactionNo ?? null },
+        include: {
+          employee: { select: { id: true, employeeCode: true, name: true, phone: true, isActive: true } },
+          disbursementAccount: { select: { id: true, name: true, type: true } },
+          adjustments: true,
+        },
+      });
+    });
+
+    res.status(201).json(created);
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string; available?: number; required?: number };
+    fail(res, err.status ?? 500, err.message ?? 'Could not disburse employee loan.', err.code ?? 'INTERNAL_ERROR',
+      err.available !== undefined ? { available: err.available, required: err.required } : undefined);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3. MONTHLY PAYROLL GENERATION & LISTING
+// ---------------------------------------------------------------------------
+
+function parseMonthYear(qMonth: unknown, qYear: unknown): { month: number; year: number } | null {
+  const today = businessToday();
+  const month = qMonth === undefined || qMonth === '' ? parseInt(today.slice(5, 7), 10) : parseInt(String(qMonth), 10);
+  const year = qYear === undefined || qYear === '' ? parseInt(today.slice(0, 4), 10) : parseInt(String(qYear), 10);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
+  return { month, year };
+}
+
+async function fetchMonthlyPayrollView(month: number, year: number, onlyPaid = false) {
+  const [allRecords, activeEmployeesCount] = await Promise.all([
+    db.payroll.findMany({
+      where: { payrollMonth: month, payrollYear: year },
+      orderBy: [{ employee: { employeeCode: 'asc' } }],
+      include: {
+        employee: { select: { id: true, employeeCode: true, name: true, phone: true, address: true, isActive: true } },
+        paymentAccount: { select: { id: true, name: true, type: true } },
+        batch: { select: { id: true, batchNumber: true } },
+        loanAdjustments: {
+          include: { employeeLoan: { select: { id: true, loanNumber: true, invoiceNumber: true, remainingBalance: true } } },
+        },
+      },
+    }),
+    db.employee.count({ where: { isActive: true } }),
+  ]);
+
+  const records = onlyPaid ? allRecords.filter(r => r.paymentStatus === 'paid') : allRecords;
+  const totalBasicSalary = round2(records.reduce((s, r) => s + r.basicSalary, 0));
+  const totalLoanAdjustment = round2(records.reduce((s, r) => s + r.loanAdjustment, 0));
+  const totalNetSalary = round2(records.reduce((s, r) => s + r.netSalary, 0));
+  const totalPaid = round2(records.filter(r => r.paymentStatus === 'paid').reduce((s, r) => s + r.netSalary, 0));
+  const totalPending = round2(records.filter(r => r.paymentStatus === 'pending').reduce((s, r) => s + r.netSalary, 0));
+  const paidCount = records.filter(r => r.paymentStatus === 'paid').length;
+  const pendingCount = records.filter(r => r.paymentStatus === 'pending').length;
+
+  return {
+    month,
+    year,
+    hasAnyPayroll: allRecords.length > 0,
+    activeEmployeesCount,
+    records,
+    summary: {
+      totalEmployees: records.length,
+      paidCount,
+      pendingCount,
+      totalBasicSalary,
+      totalLoanAdjustment,
+      totalNetSalary,
+      totalPaid,
+      totalPending,
+    },
+  };
+}
+
+payroll.get('/monthly', async (req: Request, res: Response) => {
+  const parsed = parseMonthYear(req.query.month, req.query.year);
+  if (!parsed) return fail(res, 400, 'Valid month (1-12) and year are required.', 'INVALID_PERIOD');
+  res.json(await fetchMonthlyPayrollView(parsed.month, parsed.year, false));
+});
+
+payroll.get('/history', async (req: Request, res: Response) => {
+  const parsed = parseMonthYear(req.query.month, req.query.year);
+  if (!parsed) return fail(res, 400, 'Valid month (1-12) and year are required.', 'INVALID_PERIOD');
+  res.json(await fetchMonthlyPayrollView(parsed.month, parsed.year, true));
+});
+
+payroll.post('/generate', async (req: Request, res: Response) => {
+  const parsed = parseMonthYear(req.body?.month, req.body?.year);
+  if (!parsed) return fail(res, 400, 'Valid month (1-12) and year are required.', 'INVALID_PERIOD');
+  const { month, year } = parsed;
+
+  try {
+    const result = await db.$transaction(async t => {
+      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-gen:${year}-${month}`}))`;
+      const activeEmployees = await t.employee.findMany({
+        where: { isActive: true },
+        orderBy: { employeeCode: 'asc' },
+        include: {
+          loans: {
+            where: { status: 'disbursed', remainingBalance: { gt: 0 } },
+            orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
+          },
+        },
+      });
+      if (activeEmployees.length === 0) {
+        throw Object.assign(new Error('No active employees found.'), { status: 400, code: 'NO_ACTIVE_EMPLOYEES' });
+      }
+
+      const existing = await t.payroll.findMany({
+        where: { payrollMonth: month, payrollYear: year },
+        select: { employeeId: true },
+      });
+      const existingIds = new Set(existing.map(e => e.employeeId));
+      const toGenerate = activeEmployees.filter(emp => !existingIds.has(emp.id));
+
+      if (toGenerate.length === 0) {
+        throw Object.assign(new Error('Payroll has already been generated for all active employees for this month.'), {
+          status: 409,
+          code: 'ALREADY_GENERATED',
+        });
+      }
+
+      let createdCount = 0;
+      for (const emp of toGenerate) {
+        const { totalAdjustment } = planLoanAdjustments(emp.loans, emp.basicSalary);
+        const netSalary = round2(Math.max(0, emp.basicSalary - totalAdjustment));
+        const payrollNumber = await nextPayrollNumber(t, year, month);
+        await t.payroll.create({
+          data: {
+            payrollNumber,
+            employeeId: emp.id,
+            payrollMonth: month,
+            payrollYear: year,
+            basicSalary: emp.basicSalary,
+            loanAdjustment: totalAdjustment,
+            netSalary,
+            paymentStatus: 'pending',
+          },
+        });
+        createdCount++;
+      }
+
+      return { createdCount, skippedCount: activeEmployees.length - createdCount };
+    });
+
+    const view = await fetchMonthlyPayrollView(month, year, false);
+    res.status(201).json({ ...view, ...result });
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string };
+    fail(res, err.status ?? 500, err.message ?? 'Could not generate payroll.', err.code ?? 'INTERNAL_ERROR');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. INDIVIDUAL SALARY PAYMENT & PAY ALL (ATOMIC TRANSACTIONS)
+// ---------------------------------------------------------------------------
+
+async function executePayrollPaymentInTx(
+  t: TxClient,
+  payrollId: string,
+  account: { id: string; name: string; type: string },
+  paymentDate: string,
+  batchId?: string,
+) {
+  const record = await t.payroll.findUnique({
+    where: { id: payrollId },
+    include: { employee: true },
+  });
+  if (!record) throw Object.assign(new Error('Payroll record not found.'), { status: 404, code: 'NOT_FOUND' });
+  if (record.paymentStatus === 'paid') throw Object.assign(new Error('Salary has already been paid.'), { status: 409, code: 'ALREADY_PAID' });
+  if (record.paymentStatus !== 'pending') throw Object.assign(new Error('Only pending payroll records can be paid.'), { status: 400, code: 'INVALID_STATUS' });
+
+  // Re-evaluate live active loans FIFO inside the transaction so loan balances
+  // are never over-deducted even if loans changed since payroll generation.
+  const activeLoans = await t.employeeLoan.findMany({
+    where: { employeeId: record.employeeId, status: 'disbursed', remainingBalance: { gt: 0 } },
+    orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
+  });
+
+  const { totalAdjustment, allocations } = planLoanAdjustments(activeLoans, record.basicSalary);
+  const netSalary = round2(Math.max(0, record.basicSalary - totalAdjustment));
+  const paymentVoucherNo = await nextPaymentVoucherNo(t, record.payrollYear, record.payrollMonth);
+
+  let paymentReference: string | null = null;
+  if (netSalary > 0) {
+    await recordMovement(t, {
+      accountId: account.id,
+      method: account.type,
+      direction: 'out',
+      amount: netSalary,
+      date: paymentDate,
+      sourceType: 'payrollPayment',
+      sourceId: record.id,
+      note: `${paymentVoucherNo} · ${record.employee.employeeCode} ${record.employee.name} (${record.payrollYear}-${String(record.payrollMonth).padStart(2, '0')})`,
+    });
+    const movement = await t.moneyMovement.findUnique({
+      where: { sourceType_sourceId: { sourceType: 'payrollPayment', sourceId: record.id } },
+      select: { transactionNo: true },
+    });
+    paymentReference = movement?.transactionNo ?? null;
+  }
+
+  for (const alloc of allocations) {
+    const loan = activeLoans.find(l => l.id === alloc.loanId)!;
+    const newTotalAdjusted = round2(loan.totalAdjusted + alloc.amount);
+    const newRemaining = round2(Math.max(0, loan.loanAmount - newTotalAdjusted));
+    const newStatus = newRemaining <= 0.005 ? 'completed' : 'disbursed';
+
+    await t.employeeLoan.update({
+      where: { id: loan.id },
+      data: {
+        totalAdjusted: newTotalAdjusted,
+        remainingBalance: newRemaining <= 0.005 ? 0 : newRemaining,
+        status: newStatus,
+      },
+    });
+
+    await t.employeeLoanAdjustment.create({
+      data: {
+        employeeId: record.employeeId,
+        employeeLoanId: loan.id,
+        payrollId: record.id,
+        installmentAmount: alloc.amount,
+        adjustmentDate: paymentDate,
+        accountingReference: paymentVoucherNo,
+      },
+    });
+  }
+
+  return t.payroll.update({
+    where: { id: record.id },
+    data: {
+      loanAdjustment: totalAdjustment,
+      netSalary,
+      paymentStatus: 'paid',
+      paymentAccountId: account.id,
+      paymentDate,
+      paymentVoucherNo,
+      paymentReference,
+      batchId: batchId ?? null,
+    },
+    include: {
+      employee: { select: { id: true, employeeCode: true, name: true, phone: true, address: true, isActive: true } },
+      paymentAccount: { select: { id: true, name: true, type: true } },
+      loanAdjustments: {
+        include: { employeeLoan: { select: { id: true, loanNumber: true, invoiceNumber: true, remainingBalance: true } } },
+      },
+    },
+  });
+}
+
+payroll.post('/:id/pay', async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const paymentAccountId = typeof req.body?.paymentAccountId === 'string' ? req.body.paymentAccountId.trim() : '';
+  const paymentDate = validDate(req.body?.paymentDate) ? req.body.paymentDate : businessToday();
+
+  if (!paymentAccountId) return fail(res, 400, 'Payment account is required.', 'INVALID_ACCOUNT');
+
+  try {
+    await seedChart();
+    const paid = await db.$transaction(async t => {
+      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-pay:${id}`}))`;
+      await lockAccount(t, paymentAccountId);
+
+      const account = await t.moneyAccount.findUnique({ where: { id: paymentAccountId } });
+      if (!account || !account.active) throw Object.assign(new Error('Selected account is unavailable.'), { status: 400, code: 'ACCOUNT_UNAVAILABLE' });
+      if (!isAccountType(account.type)) throw Object.assign(new Error('Only cash and bank accounts can be used.'), { status: 400, code: 'ACCOUNT_UNAVAILABLE' });
+
+      const current = await t.payroll.findUnique({ where: { id } });
+      if (!current) throw Object.assign(new Error('Payroll record not found.'), { status: 404, code: 'NOT_FOUND' });
+      if (current.paymentStatus === 'paid') throw Object.assign(new Error('Salary has already been paid.'), { status: 409, code: 'ALREADY_PAID' });
+      if (current.paymentStatus !== 'pending') throw Object.assign(new Error('Only pending payroll records can be paid.'), { status: 400, code: 'INVALID_STATUS' });
+
+      const activeLoans = await t.employeeLoan.findMany({
+        where: { employeeId: current.employeeId, status: 'disbursed', remainingBalance: { gt: 0 } },
+        orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
+      });
+      const { totalAdjustment } = planLoanAdjustments(activeLoans, current.basicSalary);
+      const requiredNet = round2(Math.max(0, current.basicSalary - totalAdjustment));
+
+      if (requiredNet > 0) {
+        const available = round2(await accountBalance(t, paymentAccountId));
+        if (available < requiredNet) {
+          throw Object.assign(new Error(`Insufficient account balance. Available: ৳${available.toFixed(2)}, Required: ৳${requiredNet.toFixed(2)}`), {
+            status: 400,
+            code: 'INSUFFICIENT_FUNDS',
+            available,
+            required: requiredNet,
+          });
+        }
+      }
+
+      return executePayrollPaymentInTx(t, id, account, paymentDate);
+    });
+
+    res.json(paid);
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string; available?: number; required?: number };
+    fail(res, err.status ?? 500, err.message ?? 'Salary payment failed.', err.code ?? 'INTERNAL_ERROR',
+      err.available !== undefined ? { available: err.available, required: err.required } : undefined);
+  }
+});
+
+payroll.post('/pay-all', async (req: Request, res: Response) => {
+  const parsed = parseMonthYear(req.body?.month, req.body?.year);
+  if (!parsed) return fail(res, 400, 'Valid month (1-12) and year are required.', 'INVALID_PERIOD');
+  const { month, year } = parsed;
+  const paymentAccountId = typeof req.body?.paymentAccountId === 'string' ? req.body.paymentAccountId.trim() : '';
+  const paymentDate = validDate(req.body?.paymentDate) ? req.body.paymentDate : businessToday();
+  const requestId = typeof req.body?.requestId === 'string' && req.body.requestId.trim().length >= 8 ? req.body.requestId.trim() : undefined;
+
+  if (!paymentAccountId) return fail(res, 400, 'Payment account is required.', 'INVALID_ACCOUNT');
+
+  try {
+    await seedChart();
+    const batchResult = await db.$transaction(async t => {
+      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-payall:${year}-${month}`}))`;
+      if (requestId) {
+        const existingBatch = await t.payrollPaymentBatch.findUnique({ where: { requestId } });
+        if (existingBatch) return { batch: existingBatch, paidCount: existingBatch.totalEmployees, totalPaid: existingBatch.totalAmount };
+      }
+
+      await lockAccount(t, paymentAccountId);
+      const account = await t.moneyAccount.findUnique({ where: { id: paymentAccountId } });
+      if (!account || !account.active) throw Object.assign(new Error('Selected account is unavailable.'), { status: 400, code: 'ACCOUNT_UNAVAILABLE' });
+      if (!isAccountType(account.type)) throw Object.assign(new Error('Only cash and bank accounts can be used.'), { status: 400, code: 'ACCOUNT_UNAVAILABLE' });
+
+      const pending = await t.payroll.findMany({
+        where: { payrollMonth: month, payrollYear: year, paymentStatus: 'pending' },
+        orderBy: [{ employee: { employeeCode: 'asc' } }],
+      });
+      if (pending.length === 0) {
+        throw Object.assign(new Error('No pending payroll records found for this month.'), { status: 400, code: 'NO_PENDING_PAYROLL' });
+      }
+
+      // Pre-compute exact required net salary across all pending employees
+      let totalRequiredNet = 0;
+      for (const rec of pending) {
+        const activeLoans = await t.employeeLoan.findMany({
+          where: { employeeId: rec.employeeId, status: 'disbursed', remainingBalance: { gt: 0 } },
+          orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
+        });
+        const { totalAdjustment } = planLoanAdjustments(activeLoans, rec.basicSalary);
+        totalRequiredNet = round2(totalRequiredNet + Math.max(0, rec.basicSalary - totalAdjustment));
+      }
+
+      if (totalRequiredNet > 0) {
+        const available = round2(await accountBalance(t, paymentAccountId));
+        if (available < totalRequiredNet) {
+          throw Object.assign(new Error(`Insufficient account balance. Available: ৳${available.toFixed(2)}, Required: ৳${totalRequiredNet.toFixed(2)}`), {
+            status: 400,
+            code: 'INSUFFICIENT_FUNDS',
+            available,
+            required: totalRequiredNet,
+          });
+        }
+      }
+
+      const batchNumber = await nextBatchNumber(t, year, month);
+      const batch = await t.payrollPaymentBatch.create({
+        data: {
+          batchNumber,
+          payrollMonth: month,
+          payrollYear: year,
+          paymentDate,
+          paymentAccountId: account.id,
+          totalAmount: totalRequiredNet,
+          totalEmployees: pending.length,
+          status: 'completed',
+          requestId: requestId ?? null,
+        },
+      });
+
+      let actualTotalPaid = 0;
+      for (const rec of pending) {
+        const paidRec = await executePayrollPaymentInTx(t, rec.id, account, paymentDate, batch.id);
+        actualTotalPaid = round2(actualTotalPaid + paidRec.netSalary);
+      }
+
+      const finalBatch = actualTotalPaid !== batch.totalAmount
+        ? await t.payrollPaymentBatch.update({ where: { id: batch.id }, data: { totalAmount: actualTotalPaid } })
+        : batch;
+
+      return { batch: finalBatch, paidCount: pending.length, totalPaid: actualTotalPaid };
+    });
+
+    const view = await fetchMonthlyPayrollView(month, year, false);
+    res.json({ ...view, ...batchResult });
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string; available?: number; required?: number };
+    fail(res, err.status ?? 500, err.message ?? 'Bulk salary payment failed.', err.code ?? 'INTERNAL_ERROR',
+      err.available !== undefined ? { available: err.available, required: err.required } : undefined);
+  }
+});
