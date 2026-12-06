@@ -627,7 +627,7 @@ export function Trade({ mode, editId, onEditDone }: { mode: 'sale' | 'purchase';
  * here without any extra fetch and without a reload. Desktop gets the shared
  * Odoo-style table; mobile keeps the card pattern.
  */
-type TxnProductLine = { shortCode: string; productName: string; quantity: string; enteredQty: number; rate: number; bagRate: number; total: number; totalKg: number };
+type TxnProductLine = { shortCode: string; productName: string; enteredQty: number; bagRate: number; total: number; totalKg: number };
 type TxnRow = { id: string; no: string; date: string; partyId?: string; partyName: string; partyCode?: string; productNames: string[]; productCodes: string[]; productLines: TxnProductLine[]; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; previousDue: number; currentDue: number; status: SettlementStatus };
 // Canonical status label: paid (due 0) / partial (some paid, due remains) / due.
 const statusLabel = (t: (k: Key) => string, r: { due: number; status?: SettlementStatus }) => {
@@ -637,19 +637,21 @@ const statusLabel = (t: (k: Key) => string, r: { due: number; status?: Settlemen
 function TxnHistory({ kind, onNew, focus, onFocusDone }: {
   kind: 'sale' | 'purchase'; onNew: () => void; focus?: string | null; onFocusDone?: () => void;
 }) {
-  const { t, sales, purchases, customers, vendors, cTx, vTx, business, lang } = useApp();
+  const { t, sales, purchases, products, customers, vendors, cTx, vTx, business, lang } = useApp();
   const tx = (bn: string, en: string) => lang === 'bn' ? bn : en;
   const m = useMoney(); const mr = useMoneyExact(); const fd = useDateStr();
-  const n = useNum(); const { kg, label: unitLabel } = useUnitLabel();
+  const n = useNum();
   const { isDesktop } = useBreakpoint();
   const isSale = kind === 'sale';
-  const productLines = (items: { productCode?: string; productName: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] = []): TxnProductLine[] => items.map(item => {
+  const productLines = (items: { productId: string; productCode?: string; productName: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] = []): TxnProductLine[] => items.map(item => {
     const lineTotal = Math.round(item.qtyKg * item.rate * 100) / 100;
-    const bagRate = item.enteredQty > 0 ? lineTotal / item.enteredQty : item.rate;
+    const unitRate = item.enteredQty !== 0 ? lineTotal / item.enteredQty : item.rate;
+    const bagRate = item.unit === 'kg' || item.unit === 'ton'
+      ? item.rate * kgPerUnit(products.find(product => product.id === item.productId), 'medium')
+      : unitRate;
     return {
       shortCode: item.productCode ?? '', productName: item.productName,
-      quantity: `${n(item.enteredQty)} ${item.unit === 'kg' ? kg : unitLabel(item.unit as BagUnit)}`,
-      enteredQty: item.enteredQty, rate: item.rate, bagRate, total: lineTotal, totalKg: item.qtyKg,
+      enteredQty: item.enteredQty, bagRate, total: lineTotal, totalKg: item.qtyKg,
     };
   });
   // List state kept here so it survives opening a document.
@@ -694,7 +696,7 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
     ? sales.map(s => { const snapshot = s.customerId ? partyBalanceSnapshot(cTx, s.customerId, s.id, customers.find(p => p.id === s.customerId)?.opening ?? 0) : undefined; const previousDue = snapshot?.previousDue ?? 0; return { id: s.id, no: s.invoiceNo ?? s.id, date: s.date, partyId: s.customerId, partyName: nameOf(s.customerId), partyCode: codeOf(s.customerId), productNames: (s.items ?? []).map(it => it.productName), productCodes: (s.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(s.items), total: s.total, paid: s.paid, cashPaid: s.cashPaid, bankPaid: s.bankPaid, due: s.due, previousDue, currentDue: Math.round((previousDue + s.total - s.paid) * 100) / 100, status: s.status }; })
     : purchases.map(p => { const snapshot = partyBalanceSnapshot(vTx, p.vendorId, p.id, vendors.find(v => v.id === p.vendorId)?.opening ?? 0); const previousDue = snapshot?.previousDue ?? 0; return { id: p.id, no: p.invoiceNo ?? p.id, date: p.date, partyId: p.vendorId, partyName: nameOf(p.vendorId), partyCode: codeOf(p.vendorId), productNames: (p.items ?? []).map(it => it.productName), productCodes: (p.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(p.items), total: p.total, paid: p.paid, cashPaid: p.cashPaid, bankPaid: p.bankPaid, due: p.due, previousDue, currentDue: Math.round((previousDue + p.total - p.paid) * 100) / 100, status: p.status }; })),
   // Newest first by default: a transaction just completed is the first row.
-  [sales, purchases, customers, vendors, cTx, vTx, isSale, t]);
+  [sales, purchases, products, customers, vendors, cTx, vTx, isSale, t]);
 
   const todayDate = today();
   const needle = q.trim().toLowerCase();
@@ -736,7 +738,7 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
     </Text>
   );
   const productText = (r: TxnRow, key: keyof TxnProductLine) => r.productLines.map(line => String(line[key] ?? '')).join('\n') || '—';
-  const lineCell = (r: TxnRow, key: 'quantity' | 'rate' | 'total' | 'totalKg') => r.productLines.map(line => key === 'rate' ? mr(line.rate) : key === 'total' ? m(line.total) : key === 'totalKg' ? n(line.totalKg) : line.quantity).join('\n') || '—';
+  const lineCell = (r: TxnRow, key: 'quantity' | 'rate' | 'total' | 'totalKg') => r.productLines.map(line => key === 'rate' ? mr(line.bagRate) : key === 'total' ? m(line.total) : key === 'totalKg' ? n(line.totalKg) : n(line.enteredQty)).join('\n') || '—';
   const tc = (value: string, fs: number, bold = false) => <Text style={{ fontSize: Math.min(fs, 12), color: color.text, fontWeight: bold ? '700' : '400', lineHeight: 18 }}>{value}</Text>;
   const columns: TableColumn<TxnRow>[] = useMemo(() => [
     { key: 'partyCode', label: isSale ? tx('গ্রাহক কোড', 'Customer code') : tx('সরবরাহকারী কোড', 'Supplier code'), flex: .85, render: (r, fs) => tc(r.partyCode || '—', fs) },
@@ -746,7 +748,7 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
     { key: 'shortCode', label: tx('শর্ট কোড', 'Short Code'), flex: .75, render: (r, fs) => tc(productText(r, 'shortCode'), fs) },
     { key: 'productName', label: tx('পণ্যের নাম', 'Product Name'), flex: 1.15, render: (r, fs) => tc(productText(r, 'productName'), fs) },
     { key: 'quantity', label: tx('পরিমাণ', 'Quantity'), flex: .9, render: (r, fs) => tc(lineCell(r, 'quantity'), fs) },
-    { key: 'rate', label: tx('দর', 'Rate'), flex: .75, align: 'right', render: (r, fs) => tc(lineCell(r, 'rate'), fs) },
+    { key: 'rate', label: tx('দর (প্রতি বস্তা)', 'Rate (per bag)'), flex: 1, align: 'right', render: (r, fs) => tc(lineCell(r, 'rate'), fs) },
     { key: 'total', label: t('total'), flex: .85, align: 'right', sort: r => r.total, render: (r, fs) => tc(lineCell(r, 'total'), fs, true) },
     { key: 'totalKg', label: tx('মোট কেজি', 'Total KG'), flex: .8, align: 'right', render: (r, fs) => tc(lineCell(r, 'totalKg'), fs) },
     { key: 'paid', label: t('paid'), flex: .8, align: 'right', sort: r => r.paid, render: r => money(r.paid) },
@@ -777,7 +779,7 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
       tx('ক্যাশ পরিশোধিত', 'Cash Paid'), tx('ব্যাংক পরিশোধিত', 'Bank Paid'), tx('বাকি', 'Due'), tx('অবস্থা', 'Status'),
     ];
   const exportRows = rows.flatMap(r => {
-    const invoiceLines = r.productLines.length ? r.productLines : [{ shortCode: '', productName: '', quantity: '', enteredQty: 0, rate: 0, bagRate: 0, total: r.total, totalKg: 0 }];
+    const invoiceLines = r.productLines.length ? r.productLines : [{ shortCode: '', productName: '', enteredQty: 0, bagRate: 0, total: r.total, totalKg: 0 }];
     const party = isSale ? customers.find(c => c.id === r.partyId) : vendors.find(v => v.id === r.partyId);
     const directPayments = (isSale ? cTx : vTx).filter(txItem => txItem.kind === 'payment' && (isSale ? txItem.saleId === r.id : txItem.purchaseId === r.id));
     const cashPaid = r.cashPaid ?? directPayments.filter(txItem => (txItem.method ?? 'cash') === 'cash').reduce((sum, txItem) => sum + txItem.amount, 0);
@@ -3409,10 +3411,15 @@ function useInvoice() {
       lines: d.items.map(it => ({
         name: it.productName,
         detail: `${unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n)} • ${mr(it.rate)}/${kg}`,
+        ...(!isSale ? {
+          bags: it.unit === 'kg' ? '—' : n(it.enteredQty),
+          kg: n(it.qtyKg),
+          rate: mr(it.rate),
+        } : {}),
         total: m(it.qtyKg * it.rate),
       })),
       total: m(d.total),
-      balanceSummary: partySnapshot ? { previousDue: m(partySnapshot.previousDue), amount: m(d.total), currentDue: m(Math.round((partySnapshot.previousDue + d.total - paymentTotals.paid) * 100) / 100) } : undefined,
+      balanceSummary: partySnapshot ? { previousDue: m(partySnapshot.previousDue), ...(isSale ? { amount: m(d.total) } : {}), currentDue: m(Math.round((partySnapshot.previousDue + d.total - paymentTotals.paid) * 100) / 100) } : undefined,
       paid: m(paymentTotals.paid),
       due: m(paymentTotals.due),
       fullyPaid: paymentTotals.fullyPaid,
@@ -3435,6 +3442,7 @@ function useInvoice() {
         invoiceNo: t('invoiceNo'), date: t('date'), time: t('time'),
         partyLabel: isSale ? t('customer') : t('vendor'),
         mobile: t('mobile'), product: t('product'), qty: t('qty'), rate: t('rate'),
+        bags: lang === 'bn' ? 'বস্তা' : 'Bags', kg: lang === 'bn' ? 'কেজি' : 'KG',
         total: t('total'), paid: t('paid'), due: t('due'), payDate: t('payDate'), thanks: t('thanks'),
         previousDue: lang === 'bn' ? 'আগের বাকি' : 'Previous due', amount: lang === 'bn' ? 'পরিমাণ' : 'Amount', currentDue: lang === 'bn' ? (isSale ? 'বর্তমান বাকি' : 'বর্তমান পাওনা') : (isSale ? 'Current due' : 'Current payable'),
         paymentBreakdown: lang === 'bn' ? 'পেমেন্টের বিবরণ' : 'Payment breakdown', transactionId: lang === 'bn' ? 'লেনদেন আইডি' : 'Transaction ID', description: lang === 'bn' ? 'বিবরণ' : 'Description', account: lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account',
@@ -3520,6 +3528,7 @@ function useInvoice() {
         invoiceNo: t('returnNo'), date: t('date'), time: t('time'),
         partyLabel: isSale ? t('customer') : t('vendor'),
         mobile: t('mobile'), product: t('product'), qty: t('qty'), rate: t('rate'),
+        bags: lang === 'bn' ? 'বস্তা' : 'Bags', kg: lang === 'bn' ? 'কেজি' : 'KG',
         total: t('returnValue'), paid: t('paid'), due: t('due'), payDate: t('payDate'), thanks: t('thanks'),
         previousDue: lang === 'bn' ? 'আগের বাকি' : 'Previous due', amount: lang === 'bn' ? 'পরিমাণ' : 'Amount', currentDue: lang === 'bn' ? (isSale ? 'বর্তমান বাকি' : 'বর্তমান পাওনা') : (isSale ? 'Current due' : 'Current payable'),
         paymentBreakdown: lang === 'bn' ? 'পেমেন্টের বিবরণ' : 'Payment breakdown', transactionId: lang === 'bn' ? 'লেনদেন আইডি' : 'Transaction ID', description: lang === 'bn' ? 'বিবরণ' : 'Description', account: lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account',

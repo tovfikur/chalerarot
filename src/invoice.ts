@@ -5,6 +5,7 @@ export type UnitNames = { kg: string; small: string; medium: string; large: stri
 export type InvLabels = {
   shop: string; docTitle: string; invoiceNo: string; date: string; time: string;
   partyLabel: string; mobile: string; product: string; qty: string; rate: string;
+  bags?: string; kg?: string;
   total: string; paid: string; due: string; payDate: string; thanks: string;
   previousDue: string; amount: string; currentDue: string;
   paymentBreakdown: string; transactionId: string; description: string; account: string;
@@ -12,7 +13,7 @@ export type InvLabels = {
   purchaseInvoice: string; salesInvoice: string;
 };
 
-export type InvLine = { name: string; detail: string; total: string };
+export type InvLine = { name: string; detail: string; bags?: string; kg?: string; rate?: string; total: string };
 
 export type InvData = {
   no: string; date: string; time: string;
@@ -23,7 +24,7 @@ export type InvData = {
   payments?: { transactionId: string; date?: string; description?: string; accountName?: string; amount: string }[];
   fullyPaid?: boolean;
   hidePay?: boolean;
-  balanceSummary?: { previousDue: string; amount: string; currentDue: string };
+  balanceSummary?: { previousDue: string; amount?: string; currentDue: string };
 };
 
 // Actual transaction UOM plus converted KG (never KG-only).
@@ -105,7 +106,7 @@ export function buildInvoiceText(d: InvData): string {
   out.push(
     '----------------------------------', '',
     ...(d.payments?.length ? [] : [`${L.total}: ${d.total}`]),
-    ...(d.balanceSummary ? [`${L.previousDue}: ${d.balanceSummary.previousDue}`, `${L.amount}: ${d.balanceSummary.amount}`, `${L.currentDue}: ${d.balanceSummary.currentDue}`] : []),
+    ...(d.balanceSummary ? [`${L.previousDue}: ${d.balanceSummary.previousDue}`, ...(d.balanceSummary.amount ? [`${L.amount}: ${d.balanceSummary.amount}`] : []), `${L.currentDue}: ${d.balanceSummary.currentDue}`] : []),
     ...(d.hidePay ? [] : [`${L.paid}: ${d.paid}`, d.fullyPaid ? L.fullyPaid : `${L.totalDue}: ${d.due}`]),
     ...(d.extra ?? []).map(e => `${e.label}: ${e.value}`),
     d.next ? `${L.payDate}: ${d.next}` : '',
@@ -116,7 +117,13 @@ export function buildInvoiceText(d: InvData): string {
 
 export function buildInvoiceHTML(d: InvData): string {
   const L = d.labels;
-  const rows = d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="details">${esc(l.detail)}</td><td class="amount">${esc(l.total)}</td></tr>`).join('');
+  const hasTabularCols = d.lines.some(l => l.bags !== undefined || l.kg !== undefined || l.rate !== undefined);
+  const rows = hasTabularCols
+    ? d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="num">${esc(l.bags ?? '')}</td><td class="num">${esc(l.kg ?? '')}</td><td class="num">${esc(l.rate ?? '')}</td><td class="amount">${esc(l.total)}</td></tr>`).join('')
+    : d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="details">${esc(l.detail)}</td><td class="amount">${esc(l.total)}</td></tr>`).join('');
+  const itemsTable = hasTabularCols
+    ? `<table class="items items-5"><thead><tr><th>${esc(L.product)}</th><th class="num">${esc(L.bags ?? 'বস্তা')}</th><th class="num">${esc(L.kg ?? 'কেজি')}</th><th class="num">${esc(L.rate)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`
+    : `<table class="items"><thead><tr><th>${esc(L.product)}</th><th>${esc(L.description)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`;
   const payments = d.payments?.length ? `<table class="payment-table"><thead><tr><th>${esc(L.transactionId)} / ${esc(L.description)}</th><th>${esc(L.paid)}</th></tr></thead><tbody>${d.payments.map(payment => `<tr><td><strong>${esc(payment.transactionId)}</strong>${payment.date ? `<div>${esc(L.date)}: ${esc(payment.date)}</div>` : ''}${payment.description ? `<div>${esc(L.description)}: ${esc(payment.description)}</div>` : ''}${payment.accountName ? `<div>${esc(L.account)}: ${esc(payment.accountName)}</div>` : ''}</td><td class="amount">${esc(payment.amount)}</td></tr>`).join('')}</tbody></table>` : '';
   return `<!DOCTYPE html><html><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -136,6 +143,12 @@ export function buildInvoiceHTML(d: InvData): string {
   .items th:first-child, .items td:first-child { width: 27%; }
   .items th:nth-child(2), .items td:nth-child(2) { width: 48%; }
   .items th:last-child, .items td:last-child { width: 25%; }
+  .items-5 th:first-child, .items-5 td:first-child { width: 32%; }
+  .items-5 th:nth-child(2), .items-5 td:nth-child(2) { width: 13%; }
+  .items-5 th:nth-child(3), .items-5 td:nth-child(3) { width: 16%; }
+  .items-5 th:nth-child(4), .items-5 td:nth-child(4) { width: 16%; }
+  .items-5 th:last-child, .items-5 td:last-child { width: 23%; }
+  .num { text-align: right; white-space: nowrap; }
   .amount { text-align: right; white-space: nowrap; font-weight: 700; }
   .summary { margin-top: 8px; border-top: 1px solid #888; }
   .summary .row { border-bottom: 1px solid #D1D5DB; padding: 6px 2px; }
@@ -159,12 +172,12 @@ export function buildInvoiceHTML(d: InvData): string {
 <div class="row"><span>${esc(L.time)}</span><span>${esc(d.time)}</span></div>
 <div class="row"><span>${esc(L.partyLabel)}</span><span>${esc(d.partyName)}</span></div>
 ${d.partyMobile ? `<div class="row"><span>${esc(L.mobile)}</span><span>${esc(d.partyMobile)}</span></div>` : ''}
-<table class="items"><thead><tr><th>${esc(L.product)}</th><th>${esc(L.description)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>
+${itemsTable}
 <div class="summary"><div class="row big"><span>${esc(L.total)}</span><span>${esc(d.total)}</span></div></div>
 ${d.payments?.length ? `<div class="payments"><div class="payments-title">${esc(L.paymentBreakdown)}</div>${payments}</div>` : ''}
 ${d.hidePay ? '' : `<div class="summary"><div class="row"><span>${esc(L.paid)}</span><span>${esc(d.paid)}</span></div>
 ${d.fullyPaid ? `<div class="row"><span>${esc(L.fullyPaid)}</span><span>✓</span></div>` : `<div class="row"><span>${esc(L.totalDue)}</span><span>${esc(d.due)}</span></div>`}</div>`}
-${d.balanceSummary ? `<div class="summary"><div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div><div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div><div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div></div>` : ''}
+${d.balanceSummary ? `<div class="summary"><div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div>${d.balanceSummary.amount ? `<div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div>` : ''}<div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div></div>` : ''}
 ${(d.extra ?? []).map(e => `<div class="row${e.tone === 'loss' ? ' loss' : ''}"><span>${esc(e.label)}</span><span>${esc(e.value)}</span></div>`).join('')}
 ${d.next ? `<div class="row"><span>${esc(L.payDate)}</span><span>${esc(d.next)}</span></div>` : ''}
 <hr /><div class="center">${esc(L.thanks)}</div>
