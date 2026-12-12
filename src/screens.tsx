@@ -7,7 +7,7 @@ import { AppIcon, icons } from './icons';
 import { RGrid, TwoPanel, FormGrid, useFs, useBreakpoint } from './responsive';
 import { SearchToggle, SearchableSelect, SearchDropdown, NoResult, matchProduct, matchParty, codeStartsWith } from './search';
 import { api, ApiError, type TxnPayment, type SettlementStatus, DetailItem, RecvDetail, PayDetail, TrashItem, SaleDetail, PurchaseDetail, ReturnDetail, ReturnableTxn, type AccountType, type Expense, type MoneyBalance, type MoneyMethod, type MoneyMovementRow, type ChartAccountRow, type SavedJournalEntry, type JournalWrite } from './api';
-import { unitDetail, fmtTime, buildInvoiceText, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription, InvData, UnitNames } from './invoice';
+import { unitDetail, savedInvoicePaidRows, invoiceProductColumns, fmtTime, buildInvoiceText, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription, InvData, UnitNames } from './invoice';
 import { tp, Key } from './i18n';
 import { toEnDigits, toBnDigits, parseNum, localeDigits } from './bn';
 import { printReport, printedAtStamp, downloadReportXLSX, downloadReportHTML, type ReportDoc, type ReportRow } from './report';
@@ -15,6 +15,7 @@ import { partyBalanceSnapshot } from './partyBalance';
 import { downloadXlsxRows } from './stockReport';
 import { showEntryError } from './entryDialog';
 import { EntryReportButtons } from './EntryReportButtons';
+import { InvoiceProductRow } from './InvoiceProductRow';
 import { TradeDashboardForm } from './screens/TradeDashboardForm';
 import { StockDashboard } from './screens/StockDashboard';
 import { ExpenseDashboard } from './screens/ExpenseDashboard';
@@ -614,7 +615,7 @@ export function Trade({ mode, editId, onEditDone }: { mode: 'sale' | 'purchase';
   const [view, setView] = useState<'list' | 'new'>('new');
   const [focusId, setFocusId] = useState<string | null>(null);
   if (view === 'new') {
-    return <TradeDashboardForm mode={mode} editId={editId} onDone={() => { if (editId) onEditDone?.(); setView('list'); }} onOpenHistory={() => setView('list')} />;
+    return <TradeDashboardForm key={editId ?? 'new'} mode={mode} editId={editId} onDone={() => { if (editId) onEditDone?.(); setView('list'); }} onOpenHistory={() => setView('list')} />;
   }
   return <TxnHistory kind={mode} onNew={() => setView('new')} focus={focusId} onFocusDone={() => setFocusId(null)} />;
 }
@@ -1396,9 +1397,22 @@ export function Parties({ kind, focus, onFocusDone, onReturn, onEditTransaction 
     <Btn kind="ghost" icon={icons.cancel} label={t('cancel')} onPress={back} /></Card></Screen>;
   if (sel) {
     const b = bal(kind, sel.id), txs = (isC ? cTx : vTx).filter(x => x.partyId === sel.id);
+    const kindRank = (k: string) => (k === 'sale' || k === 'purchase' ? 0 : k === 'payment' ? 1 : 2);
+    const compareChronological = (a: (typeof txs)[number], b2: (typeof txs)[number]) => {
+      const byDate = a.date.localeCompare(b2.date);
+      if (byDate !== 0) return byDate;
+      // If a payment belongs to a specific invoice on the same date, the invoice always precedes its payment.
+      if ((a.kind === 'sale' && b2.saleId === a.id) || (a.kind === 'purchase' && b2.purchaseId === a.id)) return -1;
+      if ((b2.kind === 'sale' && a.saleId === b2.id) || (b2.kind === 'purchase' && a.purchaseId === b2.id)) return 1;
+      const byCreated = String(a.createdAt ?? '').localeCompare(String(b2.createdAt ?? ''));
+      if (byCreated !== 0) return byCreated;
+      const byKind = kindRank(a.kind) - kindRank(b2.kind);
+      if (byKind !== 0) return byKind;
+      return a.id.localeCompare(b2.id);
+    };
     const runningBalanceByTx = new Map<string, { previousDue: number; balance: number }>();
     let runningBalance = sel.opening;
-    const chronologicalTxs = [...txs].sort((a, b2) => a.date.localeCompare(b2.date) || String(a.createdAt ?? '').localeCompare(String(b2.createdAt ?? '')) || a.id.localeCompare(b2.id));
+    const chronologicalTxs = [...txs].sort(compareChronological);
     for (const transaction of chronologicalTxs) {
       const previousDue = Math.round(runningBalance * 100) / 100;
       const effect = transaction.kind === 'sale' || transaction.kind === 'purchase' ? transaction.amount : -transaction.amount;
@@ -1406,7 +1420,10 @@ export function Parties({ kind, focus, onFocusDone, onReturn, onEditTransaction 
       runningBalanceByTx.set(transaction.id, { previousDue, balance: runningBalance });
     }
     const lbl = (k: string) => (k === 'payment' ? t('payment') : k === 'sreturn' ? t('saleReturn') : k === 'preturn' ? t('purchaseReturn') : isC ? t('sale') : t('purchase'));
-    const matchingTxs = txs.filter(x => {
+    // Reverse the exact chronological sequence so every transaction (and same-day invoice + payments)
+    // appears strictly in descending order (newest on top -> oldest at bottom) with seamless running balances.
+    const descendingTxs = [...chronologicalTxs].reverse();
+    const matchingTxs = descendingTxs.filter(x => {
       if (txFrom && x.date < txFrom) return false;
       if (txTo && x.date > txTo) return false;
       if (txKind === 'invoice' && x.kind !== 'sale' && x.kind !== 'purchase') return false;
@@ -1415,8 +1432,8 @@ export function Parties({ kind, focus, onFocusDone, onReturn, onEditTransaction 
       const paymentCode = x.kind === 'payment' ? `${isC ? 'REC' : 'PAY'}-${refNo(x.id)}` : '';
       const q = txSearch.trim().toLowerCase();
       return !q || [x.ref, x.note, paymentCode, x.id].some(value => String(value ?? '').toLowerCase().startsWith(q));
-    }).sort((a, b2) => b2.date.localeCompare(a.date) || String(a.createdAt ?? '').localeCompare(String(b2.createdAt ?? '')) || a.id.localeCompare(b2.id));
-    const latestTx = [...txs].sort((a, b2) => b2.date.localeCompare(a.date) || String(b2.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))[0];
+    });
+    const latestTx = descendingTxs[0];
     const setFilter = (value: typeof txKind, label: string) => (
       <TouchableOpacity key={value} onPress={() => setTxKind(value)} accessibilityRole="button"
         style={{ minHeight: 42, paddingHorizontal: 14, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: txKind === value ? '#173F35' : '#F1F5F9', borderWidth: 1, borderColor: txKind === value ? '#173F35' : '#E2E8F0' }}>
@@ -3386,7 +3403,7 @@ function TxnItem({ it }: { it: DetailItem }) {
 // Shared invoice assembly + print/share actions for saved transactions.
 function useInvoice() {
   const business = useApp().business;
-  const { t, lang, cTx, vTx, customers, vendors } = useApp(); const m = useMoney(); const mr = useMoneyExact(); const n = useNum(); const fd = useDateStr();
+  const { t, lang, products, moneyAccounts, cTx, vTx, customers, vendors } = useApp(); const m = useMoney(); const mr = useMoneyExact(); const n = useNum(); const fd = useDateStr();
   const { kg } = useUnitLabel();
   const un: UnitNames = { kg, small: t('smallBag'), medium: t('mediumBag'), large: t('largeBag'), ton: t('ton') };
   const toDoc = (
@@ -3408,21 +3425,18 @@ function useInvoice() {
       time: fmtTime(d.createdAt, lang === 'bn'),
       partyName: party?.name ?? t('cashSale'),
       partyMobile: localeDigits(party?.mobile, lang),
-      lines: d.items.map(it => ({
-        name: it.productName,
-        detail: `${unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n)} • ${mr(it.rate)}/${kg}`,
-        ...(!isSale ? {
-          bags: it.unit === 'kg' ? '—' : n(it.enteredQty),
-          kg: n(it.qtyKg),
-          rate: mr(it.rate),
-        } : {}),
-        total: m(it.qtyKg * it.rate),
-      })),
+      lines: d.items.map(it => {
+        const columns = invoiceProductColumns(it, kgPerUnit(products.find(p => p.id === it.productId), 'medium'), n, mr);
+        const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
+        const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
+        return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
+      }),
       total: m(d.total),
       balanceSummary: partySnapshot ? { previousDue: m(partySnapshot.previousDue), ...(isSale ? { amount: m(d.total) } : {}), currentDue: m(Math.round((partySnapshot.previousDue + d.total - paymentTotals.paid) * 100) / 100) } : undefined,
       paid: m(paymentTotals.paid),
       due: m(paymentTotals.due),
       fullyPaid: paymentTotals.fullyPaid,
+      paidRows: savedInvoicePaidRows(d, moneyAccounts, lang, mr),
       payments: (d.payments ?? []).map(payment => ({
         transactionId: payment.transactionNo ?? payment.paymentNo ?? payment.id,
         date: payment.date ? fd(payment.date) : undefined,
@@ -3441,7 +3455,7 @@ function useInvoice() {
         docTitle: isSale ? t('saleInvoice') : t('purchaseInvoice'),
         invoiceNo: t('invoiceNo'), date: t('date'), time: t('time'),
         partyLabel: isSale ? t('customer') : t('vendor'),
-        mobile: t('mobile'), product: t('product'), qty: t('qty'), rate: t('rate'),
+        mobile: t('mobile'), product: t('product'), qty: t('qty'), rate: lang === 'bn' ? 'দর (প্রতি বস্তা)' : 'Rate (per bag)',
         bags: lang === 'bn' ? 'বস্তা' : 'Bags', kg: lang === 'bn' ? 'কেজি' : 'KG',
         total: t('total'), paid: t('paid'), due: t('due'), payDate: t('payDate'), thanks: t('thanks'),
         previousDue: lang === 'bn' ? 'আগের বাকি' : 'Previous due', amount: lang === 'bn' ? 'পরিমাণ' : 'Amount', currentDue: lang === 'bn' ? (isSale ? 'বর্তমান বাকি' : 'বর্তমান পাওনা') : (isSale ? 'Current due' : 'Current payable'),
@@ -3622,7 +3636,10 @@ export function InvoiceModal({ kind, id, onClose, onReturn, onBack, onEdit }: {
             {doc.partyMobile ? <Row left={doc.labels.mobile} right={localeDigits(doc.partyMobile, lang)} /> : null}
           </Card>
           <Card>
-            {doc.lines.map((l, i) => <Row key={i} left={l.name} sub={l.detail} right={l.total} />)}
+            <InvoiceProductRow header cells={[doc.labels.product, doc.labels.bags ?? (lang === 'bn' ? 'বস্তা' : 'Bags'), doc.labels.kg ?? t('kg'), doc.labels.rate, doc.labels.total]} />
+            {doc.lines.map((line, index) => (
+              <InvoiceProductRow key={index} cells={[line.name, line.bags ?? '—', line.kg ?? '—', line.rate ?? '—', line.total]} />
+            ))}
             {(extra.discount ?? 0) > 0 ? <Row left={t('discount')} right={`-${m(extra.discount!)}`} /> : null}
             <Row left={doc.labels.total} right={doc.total} />
             <Row left={doc.labels.paid} right={doc.paid} />

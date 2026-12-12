@@ -41,6 +41,7 @@ export type MoneySourceType =
   | 'labourPayment'
   | 'labourAdvance'
   | 'landingAdvance'
+  | 'salaryAdvance'
   | 'employeeLoan'
   | 'payrollPayment'
   | 'saleReturn'

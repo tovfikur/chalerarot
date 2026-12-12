@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db';
-import { accountBalance, isAccountType, lockAccount, recordMovement } from '../money';
+import { accountBalance, isAccountType, lockAccount, recordMovement, resolveAccount } from '../money';
 import { seedChart } from './accounting';
 import { businessToday } from '../units';
 import type { TxClient } from './transactions';
@@ -74,13 +74,14 @@ async function nextBatchNumber(t: TxClient, year: number, month: number): Promis
 function planLoanAdjustments(
   activeLoans: Array<{ id: string; loanNumber: string; monthlyInstallment: number; remainingBalance: number }>,
   maxDeduction: number,
+  useInstallments = true,
 ): { totalAdjustment: number; allocations: Array<{ loanId: string; loanNumber: string; amount: number }> } {
   let cap = Math.max(0, round2(maxDeduction));
   let totalAdjustment = 0;
   const allocations: Array<{ loanId: string; loanNumber: string; amount: number }> = [];
   for (const loan of activeLoans) {
     if (cap <= 0) break;
-    const eligible = round2(Math.min(loan.monthlyInstallment, loan.remainingBalance));
+    const eligible = round2(useInstallments ? Math.min(loan.monthlyInstallment, loan.remainingBalance) : loan.remainingBalance);
     if (eligible <= 0) continue;
     const take = round2(Math.min(eligible, cap));
     if (take <= 0) continue;
@@ -91,11 +92,23 @@ function planLoanAdjustments(
   return { totalAdjustment, allocations };
 }
 
+type SalaryTerms = { basicSalary: number; bonus: number; extraArrears: number; salaryAdvance: number; advanceCorrection: number; manualLoan: number | null };
+
+function settlementPlan(record: SalaryTerms, loans: Parameters<typeof planLoanAdjustments>[0]) {
+  const available = round2(record.basicSalary + record.bonus + record.extraArrears - record.salaryAdvance - record.advanceCorrection);
+  const plan = planLoanAdjustments(loans, record.manualLoan ?? available, record.manualLoan === null);
+  const loanAdjustment = record.manualLoan ?? plan.totalAdjustment;
+  const netSalary = round2(available - loanAdjustment);
+  if (netSalary < 0) throw Object.assign(new Error('বেতন থেকে মোট কর্তন এই মাসের প্রদেয় টাকার চেয়ে বেশি।'), { status: 400 });
+  return { loanAdjustment, netSalary, allocations: plan.allocations };
+}
+
 // ---------------------------------------------------------------------------
 // 1. EMPLOYEES
 // ---------------------------------------------------------------------------
 
 payroll.get('/employees', async (_req: Request, res: Response) => {
+  const [year, month] = businessToday().split('-').map(Number);
   const employees = await db.employee.findMany({
     orderBy: [{ isActive: 'desc' }, { employeeCode: 'asc' }],
     include: {
@@ -104,10 +117,23 @@ payroll.get('/employees', async (_req: Request, res: Response) => {
         select: { id: true, loanNumber: true, loanAmount: true, monthlyInstallment: true, remainingBalance: true },
         orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
       },
+      payrolls: { where: { payrollYear: year, payrollMonth: month }, select: { salaryAdvance: true, basicSalary: true, paymentStatus: true } },
       _count: { select: { loans: true, payrolls: true } },
     },
   });
+  const unpaid = await db.payroll.groupBy({
+    by: ['employeeId'],
+    where: {
+      paymentStatus: 'pending',
+      netSalary: { gt: 0 },
+      OR: [{ payrollYear: { lt: year } }, { payrollYear: year, payrollMonth: { lt: month } }],
+    },
+    _sum: { netSalary: true },
+    _count: { _all: true },
+  });
+  const unpaidByEmployee = new Map(unpaid.map(row => [row.employeeId, row]));
   res.json(employees.map(emp => {
+    const unpaidSalary = unpaidByEmployee.get(emp.id);
     const outstandingLoan = round2(emp.loans.reduce((s, l) => s + l.remainingBalance, 0));
     const totalMonthlyInstallment = round2(emp.loans.reduce((s, l) => s + Math.min(l.monthlyInstallment, l.remainingBalance), 0));
     return {
@@ -118,6 +144,11 @@ payroll.get('/employees', async (_req: Request, res: Response) => {
       address: emp.address ?? '',
       basicSalary: emp.basicSalary,
       isActive: emp.isActive,
+      currentSalaryAdvance: emp.payrolls[0]?.salaryAdvance ?? 0,
+      advanceAvailable: emp.payrolls[0] && emp.payrolls[0].paymentStatus !== 'pending' ? 0
+        : round2((emp.payrolls[0]?.basicSalary ?? emp.basicSalary) - (emp.payrolls[0]?.salaryAdvance ?? 0)),
+      unpaidSalary: round2(unpaidSalary?._sum.netSalary ?? 0),
+      unpaidMonths: unpaidSalary?._count._all ?? 0,
       outstandingLoan,
       activeLoansCount: emp.loans.length,
       totalMonthlyInstallment,
@@ -355,7 +386,24 @@ async function fetchMonthlyPayrollView(month: number, year: number, onlyPaid = f
     db.employee.count({ where: { isActive: true } }),
   ]);
 
-  const records = onlyPaid ? allRecords.filter(r => r.paymentStatus === 'paid') : allRecords;
+  // Use each original month's net once. A paid or cancelled slip carries no arrears.
+  const priorPending = !onlyPaid && allRecords.length ? await db.payroll.groupBy({
+    by: ['employeeId'],
+    where: {
+      employeeId: { in: allRecords.map(record => record.employeeId) },
+      paymentStatus: 'pending',
+      OR: [{ payrollYear: { lt: year } }, { payrollYear: year, payrollMonth: { lt: month } }],
+    },
+    _sum: { netSalary: true },
+  }) : [];
+  const arrearsByEmployee = new Map(priorPending.map(row => [row.employeeId, round2(row._sum.netSalary ?? 0)]));
+  const records = (onlyPaid ? allRecords.filter(r => r.paymentStatus === 'paid') : allRecords).map(record => {
+    const prior = arrearsByEmployee.get(record.employeeId) ?? 0;
+    const carried = Math.min(prior, record.priorArrearsCap ?? prior);
+    const salaryArrears = round2(carried + record.extraArrears);
+    return { ...record, previousUnpaidSalary: prior, salaryAdvance: round2(record.salaryAdvance + record.advanceCorrection), salaryArrears, netWithArrears: round2(record.netSalary + carried) };
+  });
+  const totalSalaryArrears = round2(records.reduce((sum, record) => sum + record.salaryArrears - record.extraArrears, 0));
   const totalBasicSalary = round2(records.reduce((s, r) => s + r.basicSalary, 0));
   const totalLoanAdjustment = round2(records.reduce((s, r) => s + r.loanAdjustment, 0));
   const totalNetSalary = round2(records.reduce((s, r) => s + r.netSalary, 0));
@@ -375,6 +423,8 @@ async function fetchMonthlyPayrollView(month: number, year: number, onlyPaid = f
       paidCount,
       pendingCount,
       totalBasicSalary,
+      totalSalaryArrears,
+      totalSalaryAdvance: round2(records.reduce((sum, record) => sum + record.salaryAdvance, 0)),
       totalLoanAdjustment,
       totalNetSalary,
       totalPaid,
@@ -395,6 +445,98 @@ payroll.get('/history', async (req: Request, res: Response) => {
   res.json(await fetchMonthlyPayrollView(parsed.month, parsed.year, true));
 });
 
+// One period lock orders generation, advances and salary settlements before account locks.
+async function lockPayrollPeriod(t: TxClient, year: number, month: number) {
+  await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-gen:${year}-${month}`}))`;
+}
+
+payroll.patch('/:id/amounts', async (req, res) => {
+  const id = String(req.params.id);
+  const { amounts, updatedAt, previousArrears } = req.body ?? {};
+  const allowed = ['bonus', 'salaryArrears', 'salaryAdvance', 'loanAdjustment'];
+  if (!amounts || !Object.keys(amounts).length || Object.entries(amounts).some(([key, value]) =>
+    !allowed.includes(key) || typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value >= 1e12 || round2(value) !== value)) {
+    return fail(res, 400, 'সঠিক টাকার পরিমাণ দিন।', 'INVALID_AMOUNT');
+  }
+  try {
+    await db.$transaction(async t => {
+      const period = await t.payroll.findUniqueOrThrow({ where: { id }, select: { payrollMonth: true, payrollYear: true } });
+      await lockPayrollPeriod(t, period.payrollYear, period.payrollMonth);
+      const record = await t.payroll.findUniqueOrThrow({ where: { id } });
+      if (record.paymentStatus !== 'pending' || record.updatedAt.toISOString() !== updatedAt) {
+        throw Object.assign(new Error('বেতনের তথ্য বদলেছে। তালিকা রিফ্রেশ করে আবার চেষ্টা করুন।'), { status: 409 });
+      }
+      let { extraArrears, priorArrearsCap, advanceCorrection, manualLoan, bonus } = record;
+      if (amounts.salaryArrears !== undefined) {
+        const prior = await t.payroll.aggregate({ where: { employeeId: record.employeeId, paymentStatus: 'pending',
+          OR: [{ payrollYear: { lt: period.payrollYear } }, { payrollYear: period.payrollYear, payrollMonth: { lt: period.payrollMonth } }] }, _sum: { netSalary: true } });
+        const balance = round2(prior._sum.netSalary ?? 0);
+        if (round2(extraArrears + Math.min(balance, priorArrearsCap ?? balance)) !== previousArrears)
+          throw Object.assign(new Error('আগের মাসের বকেয়া বদলেছে। তালিকা রিফ্রেশ করুন।'), { status: 409 });
+        priorArrearsCap = amounts.salaryArrears < balance ? amounts.salaryArrears : null;
+        extraArrears = round2(Math.max(0, amounts.salaryArrears - balance));
+      }
+      bonus = amounts.bonus ?? bonus;
+      manualLoan = amounts.loanAdjustment ?? manualLoan;
+      if (amounts.salaryAdvance !== undefined) advanceCorrection = round2(amounts.salaryAdvance - record.salaryAdvance);
+      const loans = await t.employeeLoan.findMany({ where: { employeeId: record.employeeId, status: 'disbursed', remainingBalance: { gt: 0 } }, orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }] });
+      const { netSalary, loanAdjustment } = settlementPlan({ ...record, extraArrears, bonus, advanceCorrection, manualLoan }, loans);
+      await t.payroll.update({ where: { id }, data: { priorArrearsCap, extraArrears, bonus, advanceCorrection, manualLoan, loanAdjustment, netSalary } });
+    });
+    res.json({ id });
+  } catch (e) {
+    const error = e as { status?: number; message: string };
+    fail(res, error.status ?? 500, error.message, 'PAYROLL_EDIT_FAILED');
+  }
+});
+
+payroll.post('/advances', async (req: Request, res: Response) => {
+  const { employeeId, accountId, requestId } = req.body ?? {};
+  const amount = round2(num(req.body?.amount));
+  if (typeof employeeId !== 'string' || !employeeId || typeof accountId !== 'string' || !accountId ||
+      typeof requestId !== 'string' || requestId.length < 8 || requestId.length > 120 || !Number.isFinite(amount) || amount <= 0) {
+    return fail(res, 400, 'Select an employee and account and enter a positive advance.', 'INVALID_ADVANCE');
+  }
+  const date = businessToday();
+  const [year, month] = date.split('-').map(Number);
+  try {
+    await seedChart();
+    const advance = await db.$transaction(async t => {
+      await lockPayrollPeriod(t, year, month);
+      const existing = await t.salaryAdvance.findUnique({ where: { id: requestId }, include: { payroll: { select: { employeeId: true } } } });
+      if (existing) {
+        if (existing.payroll.employeeId !== employeeId || existing.amount !== amount || existing.accountId !== accountId)
+          throw Object.assign(new Error('This request has already been used.'), { status: 409 });
+        return existing;
+      }
+      const employee = await t.employee.findUnique({ where: { id: employeeId } });
+      if (!employee?.isActive) throw Object.assign(new Error('Select an active employee.'), { status: 400 });
+      const slip = await t.payroll.findUnique({ where: { employeeId_payrollMonth_payrollYear: { employeeId, payrollMonth: month, payrollYear: year } } });
+      if (slip && slip.paymentStatus !== 'pending') throw Object.assign(new Error('Salary for this month is already closed.'), { status: 409 });
+      const basicSalary = slip?.basicSalary ?? employee.basicSalary;
+      const salaryAdvance = round2((slip?.salaryAdvance ?? 0) + amount);
+      if (salaryAdvance > basicSalary) throw Object.assign(new Error('Total advances exceed this month’s basic salary.'), { status: 400 });
+      await lockAccount(t, accountId);
+      const account = await resolveAccount(t, { accountId });
+      if (round2(await accountBalance(t, accountId)) < amount) throw Object.assign(new Error('Insufficient account balance.'), { status: 400 });
+      const loans = await t.employeeLoan.findMany({ where: { employeeId, status: 'disbursed', remainingBalance: { gt: 0 } }, orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }] });
+      const { loanAdjustment, netSalary } = settlementPlan({ basicSalary, salaryAdvance, extraArrears: slip?.extraArrears ?? 0, bonus: slip?.bonus ?? 0, advanceCorrection: slip?.advanceCorrection ?? 0, manualLoan: slip?.manualLoan ?? null }, loans);
+      const amounts = { salaryAdvance, loanAdjustment, netSalary };
+      const payroll = slip ? await t.payroll.update({ where: { id: slip.id }, data: amounts })
+        : await t.payroll.create({ data: { employeeId, payrollMonth: month, payrollYear: year, basicSalary,
+          payrollNumber: await nextPayrollNumber(t, year, month), ...amounts } });
+      const result = await t.salaryAdvance.create({ data: { id: requestId, payrollId: payroll.id, date, amount, accountId } });
+      await recordMovement(t, { accountId, method: account.type, direction: 'out', amount, date, sourceType: 'salaryAdvance', sourceId: requestId,
+        note: `${employee.employeeCode} · ${employee.name} · ${payroll.payrollNumber}` });
+      return result;
+    });
+    res.status(201).json({ id: advance.id });
+  } catch (error) {
+    const e = error as { status?: number; message?: string };
+    fail(res, e.status ?? 500, e.message ?? 'Salary advance failed.', 'SALARY_ADVANCE_FAILED');
+  }
+});
+
 payroll.post('/generate', async (req: Request, res: Response) => {
   const parsed = parseMonthYear(req.body?.month, req.body?.year);
   if (!parsed) return fail(res, 400, 'Valid month (1-12) and year are required.', 'INVALID_PERIOD');
@@ -402,7 +544,7 @@ payroll.post('/generate', async (req: Request, res: Response) => {
 
   try {
     const result = await db.$transaction(async t => {
-      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-gen:${year}-${month}`}))`;
+      await lockPayrollPeriod(t, year, month);
       const activeEmployees = await t.employee.findMany({
         where: { isActive: true },
         orderBy: { employeeCode: 'asc' },
@@ -481,6 +623,10 @@ async function executePayrollPaymentInTx(
   if (record.paymentStatus === 'paid') throw Object.assign(new Error('Salary has already been paid.'), { status: 409, code: 'ALREADY_PAID' });
   if (record.paymentStatus !== 'pending') throw Object.assign(new Error('Only pending payroll records can be paid.'), { status: 400, code: 'INVALID_STATUS' });
 
+  if (record.salaryAdvance > 0 && await t.salaryAdvance.count({ where: { payrollId, date: { gt: paymentDate } } })) {
+    throw Object.assign(new Error('Payment date cannot precede a salary advance.'), { status: 400 });
+  }
+
   // Re-evaluate live active loans FIFO inside the transaction so loan balances
   // are never over-deducted even if loans changed since payroll generation.
   const activeLoans = await t.employeeLoan.findMany({
@@ -488,8 +634,7 @@ async function executePayrollPaymentInTx(
     orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
   });
 
-  const { totalAdjustment, allocations } = planLoanAdjustments(activeLoans, record.basicSalary);
-  const netSalary = round2(Math.max(0, record.basicSalary - totalAdjustment));
+  const { loanAdjustment: totalAdjustment, allocations, netSalary } = settlementPlan(record, activeLoans);
   const paymentVoucherNo = await nextPaymentVoucherNo(t, record.payrollYear, record.payrollMonth);
 
   let paymentReference: string | null = null;
@@ -570,7 +715,9 @@ payroll.post('/:id/pay', async (req: Request, res: Response) => {
   try {
     await seedChart();
     const paid = await db.$transaction(async t => {
-      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-pay:${id}`}))`;
+      const period = await t.payroll.findUnique({ where: { id }, select: { payrollYear: true, payrollMonth: true } });
+      if (!period) throw Object.assign(new Error('Payroll record not found.'), { status: 404 });
+      await lockPayrollPeriod(t, period.payrollYear, period.payrollMonth);
       await lockAccount(t, paymentAccountId);
 
       const account = await t.moneyAccount.findUnique({ where: { id: paymentAccountId } });
@@ -586,8 +733,7 @@ payroll.post('/:id/pay', async (req: Request, res: Response) => {
         where: { employeeId: current.employeeId, status: 'disbursed', remainingBalance: { gt: 0 } },
         orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
       });
-      const { totalAdjustment } = planLoanAdjustments(activeLoans, current.basicSalary);
-      const requiredNet = round2(Math.max(0, current.basicSalary - totalAdjustment));
+      const { netSalary: requiredNet } = settlementPlan(current, activeLoans);
 
       if (requiredNet > 0) {
         const available = round2(await accountBalance(t, paymentAccountId));
@@ -604,7 +750,7 @@ payroll.post('/:id/pay', async (req: Request, res: Response) => {
       return executePayrollPaymentInTx(t, id, account, paymentDate);
     });
 
-    res.json(paid);
+    res.json({ ...paid, salaryAdvance: round2(paid.salaryAdvance + paid.advanceCorrection) });
   } catch (e) {
     const err = e as { status?: number; message?: string; code?: string; available?: number; required?: number };
     fail(res, err.status ?? 500, err.message ?? 'Salary payment failed.', err.code ?? 'INTERNAL_ERROR',
@@ -625,7 +771,7 @@ payroll.post('/pay-all', async (req: Request, res: Response) => {
   try {
     await seedChart();
     const batchResult = await db.$transaction(async t => {
-      await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-payall:${year}-${month}`}))`;
+      await lockPayrollPeriod(t, year, month);
       if (requestId) {
         const existingBatch = await t.payrollPaymentBatch.findUnique({ where: { requestId } });
         if (existingBatch) return { batch: existingBatch, paidCount: existingBatch.totalEmployees, totalPaid: existingBatch.totalAmount };
@@ -651,8 +797,7 @@ payroll.post('/pay-all', async (req: Request, res: Response) => {
           where: { employeeId: rec.employeeId, status: 'disbursed', remainingBalance: { gt: 0 } },
           orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
         });
-        const { totalAdjustment } = planLoanAdjustments(activeLoans, rec.basicSalary);
-        totalRequiredNet = round2(totalRequiredNet + Math.max(0, rec.basicSalary - totalAdjustment));
+        totalRequiredNet = round2(totalRequiredNet + settlementPlan(rec, activeLoans).netSalary);
       }
 
       if (totalRequiredNet > 0) {

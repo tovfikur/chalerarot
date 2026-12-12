@@ -1,3 +1,4 @@
+import type { InvoicePayment, TxnPayment } from './api';
 import { toBnDigits } from './ui';
 
 export type UnitNames = { kg: string; small: string; medium: string; large: string; ton: string };
@@ -22,10 +23,24 @@ export type InvData = {
   labels: InvLabels;
   extra?: { label: string; value: string; tone?: 'loss' }[];
   payments?: { transactionId: string; date?: string; description?: string; accountName?: string; amount: string }[];
+  paidRows?: { label: string; amount: string }[];
   fullyPaid?: boolean;
   hidePay?: boolean;
   balanceSummary?: { previousDue: string; amount?: string; currentDue: string };
 };
+
+// Product, bags, kg, rate per bag, total. Percentages are shared with the printed table.
+export const invoiceColumnWidths = [28, 10, 13, 27, 22] as const;
+
+export function invoiceProductColumns(
+  item: { unit: string; enteredQty: number; qtyKg: number; rate: number },
+  mediumBagKg: number, number: (value: number) => string, money: (value: number) => string,
+) {
+  const byWeight = item.unit === 'kg' || item.unit === 'ton';
+  const bags = byWeight ? item.qtyKg / mediumBagKg : item.enteredQty;
+  const kgPerBag = byWeight ? mediumBagKg : bags ? item.qtyKg / bags : 0;
+  return { bags: number(bags), kg: number(item.qtyKg), rate: kgPerBag ? money(item.rate * kgPerBag) : '—' };
+}
 
 // Actual transaction UOM plus converted KG (never KG-only).
 export function unitDetail(u: string, entered: number, qtyKg: number, un: UnitNames, nf: (n: number) => string): string {
@@ -83,6 +98,34 @@ export const invoicePaymentAmount = (payments: { amount: number }[] | undefined,
   return { paid: normalizedPaid, due: Math.max(0, Math.round((total - normalizedPaid) * 100) / 100), fullyPaid: total - normalizedPaid <= 0.005 };
 };
 
+export function invoicePaidRows(entries: { method: string; amount: number }[], lang: 'bn' | 'en', money: (value: number) => string) {
+  const totals = new Map<string, number>();
+  for (const { method, amount } of entries) {
+    totals.set(method, (totals.get(method) ?? 0) + amount);
+  }
+  const labels = lang === 'bn'
+    ? { cash: 'ক্যাশ পরিশোধ', bank: 'ব্যাংক পরিশোধ', transport: 'পরিবহন পেমেন্ট', advance: 'অগ্রিম সমন্বয়', other: 'অন্যান্য পরিশোধ' }
+    : { cash: 'Cash paid', bank: 'Bank paid', transport: 'Transport payment', advance: 'Advance applied', other: 'Other payments' };
+  return Object.entries(labels).flatMap(([method, label]) => {
+    const amount = totals.get(method) ?? 0;
+    return amount ? [{ label, amount: money(amount) }] : [];
+  });
+}
+
+export function savedInvoicePaidRows(doc: { paid: number; payments?: InvoicePayment[]; payment?: TxnPayment },
+  accounts: { id: string; type: string }[], lang: 'bn' | 'en', money: (value: number) => string) {
+  const entries = doc.payments?.map(payment => {
+    const type = accounts.find(account => account.id === payment.accountId)?.type ?? doc.payment?.method;
+    const method = payment.transportContra || payment.transportPayment || payment.descriptionCode === 'transport' ? 'transport'
+      : payment.advance || payment.descriptionCode === 'advance' ? 'advance'
+      : type === 'cash' || type === 'bank' ? type : 'other';
+    return { method, amount: payment.amount };
+  });
+  if (entries?.length) return invoicePaidRows(entries, lang, money);
+  const method = doc.payment?.method;
+  return method === 'cash' || method === 'bank' ? invoicePaidRows([{ method, amount: doc.paid }], lang, money) : [];
+}
+
 export function buildInvoiceText(d: InvData): string {
   const L = d.labels;
   const out: string[] = [
@@ -122,9 +165,9 @@ export function buildInvoiceHTML(d: InvData): string {
     ? d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="num">${esc(l.bags ?? '')}</td><td class="num">${esc(l.kg ?? '')}</td><td class="num">${esc(l.rate ?? '')}</td><td class="amount">${esc(l.total)}</td></tr>`).join('')
     : d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="details">${esc(l.detail)}</td><td class="amount">${esc(l.total)}</td></tr>`).join('');
   const itemsTable = hasTabularCols
-    ? `<table class="items items-5"><thead><tr><th>${esc(L.product)}</th><th class="num">${esc(L.bags ?? 'বস্তা')}</th><th class="num">${esc(L.kg ?? 'কেজি')}</th><th class="num">${esc(L.rate)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`
+    ? `<table class="items-5"><colgroup>${invoiceColumnWidths.map(width => `<col style="width:${width}%">`).join('')}</colgroup><thead><tr><th>${esc(L.product)}</th><th class="num">${esc(L.bags ?? 'বস্তা')}</th><th class="num">${esc(L.kg ?? 'কেজি')}</th><th class="num">${esc(L.rate)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`
     : `<table class="items"><thead><tr><th>${esc(L.product)}</th><th>${esc(L.description)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`;
-  const payments = d.payments?.length ? `<table class="payment-table"><thead><tr><th>${esc(L.transactionId)} / ${esc(L.description)}</th><th>${esc(L.paid)}</th></tr></thead><tbody>${d.payments.map(payment => `<tr><td><strong>${esc(payment.transactionId)}</strong>${payment.date ? `<div>${esc(L.date)}: ${esc(payment.date)}</div>` : ''}${payment.description ? `<div>${esc(L.description)}: ${esc(payment.description)}</div>` : ''}${payment.accountName ? `<div>${esc(L.account)}: ${esc(payment.accountName)}</div>` : ''}</td><td class="amount">${esc(payment.amount)}</td></tr>`).join('')}</tbody></table>` : '';
+  const paidRows = d.paidRows?.length ? d.paidRows : [{ label: L.paid, amount: d.paid }];
   return `<!DOCTYPE html><html><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${esc(d.no)}</title>
@@ -143,26 +186,12 @@ export function buildInvoiceHTML(d: InvData): string {
   .items th:first-child, .items td:first-child { width: 27%; }
   .items th:nth-child(2), .items td:nth-child(2) { width: 48%; }
   .items th:last-child, .items td:last-child { width: 25%; }
-  .items-5 th:first-child, .items-5 td:first-child { width: 32%; }
-  .items-5 th:nth-child(2), .items-5 td:nth-child(2) { width: 13%; }
-  .items-5 th:nth-child(3), .items-5 td:nth-child(3) { width: 16%; }
-  .items-5 th:nth-child(4), .items-5 td:nth-child(4) { width: 16%; }
-  .items-5 th:last-child, .items-5 td:last-child { width: 23%; }
+  .items-5 th.num { white-space: normal; }
   .num { text-align: right; white-space: nowrap; }
   .amount { text-align: right; white-space: nowrap; font-weight: 700; }
   .summary { margin-top: 8px; border-top: 1px solid #888; }
   .summary .row { border-bottom: 1px solid #D1D5DB; padding: 6px 2px; }
-  .payment-table { margin: 7px 0 10px; }
-  .payment-table th:first-child, .payment-table td:first-child { width: 72%; }
-  .payment-table th:last-child, .payment-table td:last-child { width: 28%; }
-  .payment-table td div { margin-top: 3px; color: #444; }
-  .payment-table td strong { display: block; margin-bottom: 2px; }
   .big { font-size: 17px; font-weight: 700; }
-  .payments { margin: 10px 0; padding: 8px 0; border-top: 1px dashed #888; }
-  .payments-title { font-weight: 700; margin-bottom: 4px; }
-  .payment { padding: 5px 0; border-bottom: 1px dotted #CCC; font-size: 12px; color: #333; }
-  .payment-id { font-weight: 700; }
-  .payment-amount { text-align: right; font-weight: 700; font-size: 13px; }
   .center { text-align: center; margin-top: 12px; font-size: 16px; }
   @media print { body { padding: 0; } }
 </style></head><body><div class="sheet">
@@ -174,8 +203,7 @@ export function buildInvoiceHTML(d: InvData): string {
 ${d.partyMobile ? `<div class="row"><span>${esc(L.mobile)}</span><span>${esc(d.partyMobile)}</span></div>` : ''}
 ${itemsTable}
 <div class="summary"><div class="row big"><span>${esc(L.total)}</span><span>${esc(d.total)}</span></div></div>
-${d.payments?.length ? `<div class="payments"><div class="payments-title">${esc(L.paymentBreakdown)}</div>${payments}</div>` : ''}
-${d.hidePay ? '' : `<div class="summary"><div class="row"><span>${esc(L.paid)}</span><span>${esc(d.paid)}</span></div>
+${d.hidePay ? '' : `<div class="summary">${paidRows.map(row => `<div class="row"><span>${esc(row.label)}</span><span>${esc(row.amount)}</span></div>`).join('')}
 ${d.fullyPaid ? `<div class="row"><span>${esc(L.fullyPaid)}</span><span>✓</span></div>` : `<div class="row"><span>${esc(L.totalDue)}</span><span>${esc(d.due)}</span></div>`}</div>`}
 ${d.balanceSummary ? `<div class="summary"><div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div>${d.balanceSummary.amount ? `<div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div>` : ''}<div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div></div>` : ''}
 ${(d.extra ?? []).map(e => `<div class="row${e.tone === 'loss' ? ' loss' : ''}"><span>${esc(e.label)}</span><span>${esc(e.value)}</span></div>`).join('')}

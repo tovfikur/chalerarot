@@ -18,8 +18,8 @@ import {
   type PayrollRecordRow,
 } from '../api';
 import { useApp } from '../store';
-import { color, Screen, useMoney } from '../ui';
-import { toBnDigits } from '../bn';
+import { color, ListTable, Screen, useMoney } from '../ui';
+import { toBnDigits, toEnDigits } from '../bn';
 import { AppIcon, icons } from '../icons';
 import { showEntryError } from '../entryDialog';
 import { downloadReportXLSX, printedAtStamp, type ReportDoc } from '../report';
@@ -32,6 +32,36 @@ import {
   printPayrollHistoryA4,
   printSalaryPaymentVoucher,
 } from '../payrollPrint';
+
+// The browser sizes each column from its heading and all of its rendered values.
+const monthlyPayrollTableCss = `
+  #monthly-payroll-table {
+    display: table;
+    table-layout: auto;
+    border-collapse: collapse;
+    flex: none;
+    min-width: 100% !important;
+    width: auto !important;
+  }
+  #monthly-payroll-table > div { display: table-row; }
+  #monthly-payroll-table > div > div {
+    display: table-cell;
+    width: auto !important;
+    min-width: 0 !important;
+    vertical-align: middle;
+    padding: 8px 6px;
+    white-space: nowrap;
+  }
+  #monthly-payroll-table > div > div:nth-child(4),
+  #monthly-payroll-table > div > div:nth-child(5) { width: 1% !important; }
+  #monthly-payroll-table > div > div:first-child { padding-left: 12px; }
+  #monthly-payroll-table > div > div:last-child { padding-right: 12px; }
+  #monthly-payroll-table > div > div:nth-child(3) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 20ch;
+  }
+`;
 
 const todayISO = () => {
   const d = new Date();
@@ -59,7 +89,10 @@ const MONTHS = [
   { value: 12, en: 'December', bn: 'ডিসেম্বর' },
 ];
 
-type SectionTab = 'payroll' | 'employees' | 'loans';
+type PayrollAmount = 'bonus' | 'salaryArrears' | 'salaryAdvance' | 'loanAdjustment';
+type PayrollDraft = Partial<Record<PayrollAmount, string>>;
+
+type SectionTab = 'payroll' | 'employees' | 'loans' | 'arrears' | 'advances';
 
 function LabeledInput({
   label,
@@ -221,7 +254,34 @@ export function PayrollDashboard() {
 
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
   const [loans, setLoans] = useState<EmployeeLoanRow[]>([]);
-  const [monthly, setMonthly] = useState<PayrollMonthlyRes | null>(null);
+  const [savedMonthly, setMonthly] = useState<PayrollMonthlyRes | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, PayrollDraft>>({});
+  const [savingAmounts, setSavingAmounts] = useState(false);
+  const monthly = useMemo(() => {
+    if (!savedMonthly) return null;
+    const summary = { ...savedMonthly.summary };
+    const records = savedMonthly.records.map(record => {
+      const draft = drafts[record.id];
+      if (!draft || record.paymentStatus !== 'pending') return record;
+      const amount = (key: PayrollAmount) => Number(draft[key] ?? record[key] ?? 0);
+      const bonus = amount('bonus');
+      const salaryArrears = amount('salaryArrears');
+      const salaryAdvance = amount('salaryAdvance');
+      const loanAdjustment = amount('loanAdjustment');
+      const netWithArrears = Math.round((record.basicSalary + salaryArrears + bonus - salaryAdvance - loanAdjustment) * 100) / 100;
+      const diff = netWithArrears - (record.netWithArrears ?? record.netSalary);
+      const extraArrears = draft.salaryArrears === undefined ? record.extraArrears ?? 0
+        : Math.max(0, salaryArrears - (record.previousUnpaidSalary ?? 0));
+      const arrearsDiff = salaryArrears - extraArrears - (record.salaryArrears ?? 0) + (record.extraArrears ?? 0);
+      summary.totalSalaryArrears = (summary.totalSalaryArrears ?? 0) + arrearsDiff;
+      summary.totalSalaryAdvance = (summary.totalSalaryAdvance ?? 0) + salaryAdvance - (record.salaryAdvance ?? 0);
+      summary.totalLoanAdjustment += loanAdjustment - record.loanAdjustment;
+      summary.totalNetSalary += diff - arrearsDiff;
+      summary.totalPending += diff - arrearsDiff;
+      return { ...record, bonus, salaryArrears, extraArrears, salaryAdvance, loanAdjustment, netWithArrears, netSalary: netWithArrears - salaryArrears + extraArrears };
+    });
+    return { ...savedMonthly, records, summary };
+  }, [savedMonthly, drafts]);
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
   const [notice, setNotice] = useState<{ kind: 'success' | 'info' | 'error'; text: string } | null>(null);
@@ -243,6 +303,11 @@ export function PayrollDashboard() {
 
   // View Employee modal
   const [viewingEmp, setViewingEmp] = useState<EmployeeRow | null>(null);
+
+  const [advanceForm, setAdvanceForm] = useState<{ employeeId: string; accountId: string; amount: string; requestId: string } | null>(null);
+  const [advanceSaving, setAdvanceSaving] = useState(false);
+  const advanceEmployee = employees.find(e => e.id === advanceForm?.employeeId);
+  const employeesWithAdvances = employees.filter(e => e.currentSalaryAdvance > 0);
 
   // Employee Loan modal
   const [loanModalOpen, setLoanModalOpen] = useState(false);
@@ -284,6 +349,11 @@ export function PayrollDashboard() {
     () => moneyAccounts.filter(a => a.active),
     [moneyAccounts],
   );
+
+  const advanceAccount = activeMoneyAccounts.find(account => account.id === advanceForm?.accountId);
+  const advanceAmount = Number(toEnDigits(advanceForm?.amount ?? ''));
+  const hasAdvanceLimit = Number.isFinite(advanceEmployee?.advanceAvailable) && Number.isFinite(advanceEmployee?.currentSalaryAdvance);
+  const insufficientAdvanceFunds = advanceAccount && (advanceAccount.balance <= 0 || advanceAmount > advanceAccount.balance);
 
   const yearOptions = useMemo(() => {
     const cur = new Date().getFullYear();
@@ -428,6 +498,26 @@ export function PayrollDashboard() {
     }
   };
 
+  const saveAdvance = async () => {
+    if (!advanceForm || advanceSaving) return;
+    const amount = advanceAmount;
+    if (!advanceEmployee || !hasAdvanceLimit || !advanceAccount || insufficientAdvanceFunds || !Number.isFinite(amount) || amount <= 0 || amount > advanceEmployee.advanceAvailable) {
+      return errDialog('', L('Select an employee and account and enter an amount within the available salary.', 'কর্মচারী ও অ্যাকাউন্ট বেছে অবশিষ্ট সীমার মধ্যে অগ্রিমের পরিমাণ দিন।'));
+    }
+    setAdvanceSaving(true);
+    try {
+      await api.createSalaryAdvance({ ...advanceForm, amount });
+      setAdvanceForm(null);
+      setActiveTab('advances');
+      flash('success', L('Salary advance paid.', 'অগ্রিম বেতন দেওয়া হয়েছে।'));
+      await Promise.all([loadAll(), refreshApp()]);
+    } catch (e: any) {
+      errDialog('', e?.message || L('Salary advance failed.', 'অগ্রিম বেতন দেওয়া যায়নি।'));
+    } finally {
+      setAdvanceSaving(false);
+    }
+  };
+
   // --- Employee Loan ---
   const openLoanModal = () => {
     const activeEmps = employees.filter(e => e.isActive);
@@ -498,7 +588,7 @@ export function PayrollDashboard() {
     setBusy(true);
     try {
       const res = await api.generatePayroll(month, year);
-      setMonthly(res);
+      await loadAll();
       setActiveTab('payroll');
       flash(
         'success',
@@ -512,6 +602,47 @@ export function PayrollDashboard() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const saveAmounts = async (record: PayrollRecordRow) => {
+    const draft = drafts[record.id];
+    const original = savedMonthly?.records.find(row => row.id === record.id);
+    if (!draft || !original || savingAmounts) return;
+    setSavingAmounts(true);
+    try {
+      await api.updatePayrollAmounts(record.id, {
+        amounts: Object.fromEntries(Object.entries(draft).map(([key, value]) => [key, Number(value)])),
+        updatedAt: original.updatedAt,
+        previousArrears: original.salaryArrears ?? 0,
+      });
+      await loadAll();
+      setDrafts(previous => {
+        const next = { ...previous };
+        delete next[record.id];
+        return next;
+      });
+    } catch (e: any) {
+      errDialog('', e.message);
+    } finally {
+      setSavingAmounts(false);
+    }
+  };
+
+  const amountCell = (record: PayrollRecordRow, key: PayrollAmount, label: string) => {
+    const value = drafts[record.id]?.[key] ?? String(record[key] ?? 0);
+    return <View style={{ width: 84, alignItems: 'flex-end' }}>
+      {record.paymentStatus === 'pending' ? <TextInput
+        accessibilityLabel={`${record.employee.name} · ${label}`}
+        value={numStr(value)} selectTextOnFocus keyboardType="decimal-pad" editable={!savingAmounts}
+        onChangeText={text => {
+          const input = toEnDigits(text);
+          if (/^\d{0,12}(?:\.\d{0,2})?$/.test(input) && input !== '.') {
+            setDrafts(previous => ({ ...previous, [record.id]: { ...previous[record.id], [key]: input } }));
+          }
+        }}
+        style={{ width: Math.max(62, (value.length + 1) * 9), alignSelf: 'flex-end', borderWidth: 1, borderColor: color.line, borderRadius: 5, paddingHorizontal: 6, paddingVertical: 4, fontSize: 13, color: color.text, textAlign: 'right' }}
+      /> : <Text style={{ fontSize: 13, textAlign: 'right', color: color.text }}>{money(record[key] ?? 0)}</Text>}
+    </View>;
   };
 
   // --- Individual Pay ---
@@ -629,6 +760,9 @@ export function PayrollDashboard() {
             L('Employee Name', 'কর্মচারীর নাম'),
             L('Phone', 'মোবাইল'),
             L('Basic Salary', 'মূল বেতন'),
+            L('Bonus', 'বোনাস'),
+            L('Additional arrears', 'অতিরিক্ত বকেয়া'),
+            L('Salary advance', 'অগ্রিম বেতন'),
             L('Loan Adjustment', 'লোন সমন্বয়'),
             L('Net Salary', 'নিট বেতন'),
             L('Payment Account', 'পেমেন্ট অ্যাকাউন্ট'),
@@ -636,7 +770,7 @@ export function PayrollDashboard() {
             L('Voucher No', 'ভাউচার নং'),
             L('Status', 'অবস্থা'),
           ],
-          rightAlignColumns: [4, 5, 6],
+          rightAlignColumns: [4, 5, 6, 7, 8, 9],
           rows: histData.records.map((r, i) => ({
             label: r.employee.name,
             right: money(r.netSalary),
@@ -646,6 +780,9 @@ export function PayrollDashboard() {
               r.employee.name,
               numStr(r.employee.phone),
               money(r.basicSalary),
+              money(r.bonus ?? 0),
+              money(r.extraArrears ?? 0),
+              money(r.salaryAdvance ?? 0),
               money(r.loanAdjustment),
               money(r.netSalary),
               r.paymentAccount?.name || '—',
@@ -680,6 +817,7 @@ export function PayrollDashboard() {
     });
   }, [employees, empSearch, showInactiveEmp]);
 
+  const employeesWithArrears = employees.filter(employee => employee.unpaidSalary > 0);
   const filteredLoans = useMemo(() => {
     if (loanFilter === 'all') return loans;
     return loans.filter(l => l.status === loanFilter);
@@ -786,6 +924,11 @@ export function PayrollDashboard() {
             </Text>
           </TouchableOpacity>
 
+          <TouchableOpacity
+            onPress={() => setAdvanceForm({ employeeId: employees.find(e => e.isActive && e.advanceAvailable > 0)?.id ?? '', accountId: activeMoneyAccounts.find(account => account.balance > 0)?.id ?? activeMoneyAccounts[0]?.id ?? '', amount: '', requestId: makeRequestId('salary-advance') })}
+            style={{ backgroundColor: '#EFF6FF', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: '#93C5FD' }}>
+            <Text style={{ color: '#1D4ED8', fontWeight: '700' }}>{L('Salary advance', 'অগ্রিম বেতন')}</Text>
+          </TouchableOpacity>
           <TouchableOpacity
             onPress={handleGeneratePayroll}
             disabled={busy}
@@ -900,14 +1043,14 @@ export function PayrollDashboard() {
           },
           {
             label: `${L('Net Payroll', 'নিট বেতন')} (${formatMonthYear(month, year, lang)})`,
-            value: money(summary?.totalNetSalary ?? 0),
+            value: money((summary?.totalNetSalary ?? 0) + (summary?.totalSalaryArrears ?? 0)),
             sub: `${L('Loan Adj.', 'লোন সমন্বয়')}: ${money(summary?.totalLoanAdjustment ?? 0)}`,
             tint: '#0F766E',
             bg: '#F0FDFA',
           },
           {
             label: L('Paid / Pending', 'পরিশোধিত / বকেয়া'),
-            value: `${money(summary?.totalPaid ?? 0)} / ${money(summary?.totalPending ?? 0)}`,
+            value: `${money(summary?.totalPaid ?? 0)} / ${money((summary?.totalPending ?? 0) + (summary?.totalSalaryArrears ?? 0))}`,
             sub: `${numStr(summary?.paidCount ?? 0)} ${L('paid', 'পরিশোধিত')} • ${numStr(summary?.pendingCount ?? 0)} ${L('pending', 'বকেয়া')}`,
             tint: '#4338CA',
             bg: '#EEF2FF',
@@ -943,12 +1086,14 @@ export function PayrollDashboard() {
           marginBottom: 12,
         }}
       >
-        <View style={{ flexDirection: 'row', gap: 6, backgroundColor: '#FFFFFF', padding: 4, borderRadius: 12, borderWidth: 1, borderColor: color.line }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', maxWidth: '100%', gap: 6, backgroundColor: '#FFFFFF', padding: 4, borderRadius: 12, borderWidth: 1, borderColor: color.line }}>
           {(
             [
               { id: 'payroll', label: L('Monthly Payroll', 'মাসিক বেতন') },
               { id: 'employees', label: `${L('Employees', 'কর্মচারী তালিকা')} (${numStr(employees.length)})` },
               { id: 'loans', label: `${L('Employee Loans', 'কর্মচারী লোন')} (${numStr(loans.length)})` },
+              { id: 'advances', label: `${L('Salary advances', 'অগ্রিম বেতন')} (${numStr(employeesWithAdvances.length)})` },
+              { id: 'arrears', label: `${L('Employee salary arrears', 'কর্মচারীর বকেয়া বেতন')} (${numStr(employeesWithArrears.length)})` },
             ] as { id: SectionTab; label: string }[]
           ).map(tab => {
             const on = activeTab === tab.id;
@@ -1007,7 +1152,7 @@ export function PayrollDashboard() {
 
             <TouchableOpacity
               onPress={openPayAll}
-              disabled={!monthly || monthly.summary.pendingCount === 0}
+              disabled={!monthly || monthly.summary.pendingCount === 0 || savingAmounts || monthly.records.some(r => drafts[r.id])}
               style={{
                 flexDirection: 'row',
                 alignItems: 'center',
@@ -1020,7 +1165,7 @@ export function PayrollDashboard() {
             >
               <AppIcon name={icons.done} size={18} iconColor="#FFFFFF" />
               <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>
-                {L('Pay All', 'সবাইকে পরিশোধ করুন')}
+                {L('Pay all for this month', 'এই মাসের বেতন সবাইকে পরিশোধ করুন')}
                 {monthly && monthly.summary.pendingCount > 0 ? ` (${numStr(monthly.summary.pendingCount)})` : ''}
               </Text>
             </TouchableOpacity>
@@ -1057,14 +1202,18 @@ export function PayrollDashboard() {
           ) : (
             <>
               <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}>
-                <View style={{ flex: 1, minWidth: 980, width: '100%' }}>
+                {Platform.OS === 'web' && <style>{monthlyPayrollTableCss}</style>}
+                <View nativeID="monthly-payroll-table" style={{ flex: 1, minWidth: 1370, width: '100%' }}>
                   {/* Table Header */}
                   <View style={{ flexDirection: 'row', backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderColor: color.line, paddingVertical: 10, paddingHorizontal: 12 }}>
                     <Text style={{ width: 42, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('SL', 'ক্রম')}</Text>
                     <Text style={{ width: 96, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Employee ID', 'আইডি')}</Text>
                     <Text style={{ flex: 1.4, minWidth: 150, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Employee Name', 'কর্মচারীর নাম')}</Text>
                     <Text style={{ width: 120, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Phone', 'মোবাইল')}</Text>
+                    <Text style={{ width: 105, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Salary arrears', 'বকেয়া বেতন')}</Text>
                     <Text style={{ width: 110, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Basic Salary', 'মূল বেতন')}</Text>
+                    <Text style={{ width: 84, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Bonus', 'বোনাস')}</Text>
+                    <Text style={{ width: 110, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Salary advance', 'অগ্রিম বেতন')}</Text>
                     <Text style={{ width: 115, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Loan Adj.', 'লোন সমন্বয়')}</Text>
                     <Text style={{ width: 115, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Net Salary', 'নিট বেতন')}</Text>
                     <Text style={{ width: 95, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'center' }}>{L('Status', 'অবস্থা')}</Text>
@@ -1091,39 +1240,48 @@ export function PayrollDashboard() {
                         <Text style={{ width: 96, fontSize: 13, fontWeight: '700', color: color.primary }}>{r.employee.employeeCode}</Text>
                         <Text style={{ flex: 1.4, minWidth: 150, fontSize: 13, fontWeight: '700', color: color.text }}>{r.employee.name}</Text>
                         <Text style={{ width: 120, fontSize: 13, color: color.text }}>{numStr(r.employee.phone)}</Text>
+                        {amountCell(r, 'salaryArrears', L('Salary arrears', 'বকেয়া বেতন'))}
                         <Text style={{ width: 110, fontSize: 13, color: color.text, textAlign: 'right' }}>{money(r.basicSalary)}</Text>
-                        <Text style={{ width: 115, fontSize: 13, color: r.loanAdjustment > 0 ? '#B91C1C' : color.muted, textAlign: 'right', fontWeight: r.loanAdjustment > 0 ? '700' : '400' }}>
-                          {money(r.loanAdjustment)}
-                        </Text>
-                        <Text style={{ width: 115, fontSize: 13, fontWeight: '800', color: color.text, textAlign: 'right' }}>{money(r.netSalary)}</Text>
-                        <View style={{ width: 95, alignItems: 'center' }}>
-                          <View style={{ backgroundColor: badge.bg, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 }}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: badge.fg }}>{badge.label}</Text>
+                        {amountCell(r, 'bonus', L('Bonus', 'বোনাস'))}
+                        {amountCell(r, 'salaryAdvance', L('Salary advance', 'অগ্রিম বেতন'))}
+                        {amountCell(r, 'loanAdjustment', L('Loan adjustment', 'লোন সমন্বয়'))}
+                        <Text style={{ width: 115, fontSize: 13, fontWeight: '800', color: color.text, textAlign: 'right' }}>{money(r.netWithArrears ?? r.netSalary)}</Text>
+                        <View style={{ width: 95 }}>
+                          <View style={{ alignItems: 'center' }}>
+                            <View style={{ backgroundColor: badge.bg, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: badge.fg }}>{badge.label}</Text>
+                            </View>
                           </View>
                         </View>
                         <Text style={{ width: 105, fontSize: 12, color: color.muted }}>{r.paymentDate ? numStr(r.paymentDate) : '—'}</Text>
-                        <View style={{ width: 165, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
-                          <TouchableOpacity
-                            onPress={() => setDetailRecord(r)}
-                            style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' }}
-                          >
-                            <Text style={{ fontSize: 12, fontWeight: '600', color: '#334155' }}>{L('Details', 'বিস্তারিত')}</Text>
-                          </TouchableOpacity>
-                          {r.paymentStatus === 'pending' ? (
+                        <View style={{ width: 165 }}>
+                          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
                             <TouchableOpacity
-                              onPress={() => openIndividualPay(r)}
-                              style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 7, backgroundColor: '#16A34A' }}
+                              onPress={() => setDetailRecord(r)}
+                              style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' }}
                             >
-                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>{L('Pay', 'পরিশোধ')}</Text>
+                              <Text style={{ fontSize: 12, fontWeight: '600', color: '#334155' }}>{L('Details', 'বিস্তারিত')}</Text>
                             </TouchableOpacity>
-                          ) : (
-                            <TouchableOpacity
-                              onPress={() => printSalaryPaymentVoucher(r, business, money, lang)}
-                              style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' }}
-                            >
-                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>{L('Print', 'প্রিন্ট')}</Text>
-                            </TouchableOpacity>
-                          )}
+                            {drafts[r.id] && r.paymentStatus === 'pending' ? (
+                              <TouchableOpacity disabled={savingAmounts} onPress={() => saveAmounts(r)} style={{ padding: 6, backgroundColor: color.primary, borderRadius: 7 }}>
+                                <Text style={{ color: '#fff' }}>{L('Save', 'সংরক্ষণ')}</Text>
+                              </TouchableOpacity>
+                            ) : r.paymentStatus === 'pending' ? (
+                              <TouchableOpacity
+                                onPress={() => openIndividualPay(r)}
+                                style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 7, backgroundColor: '#16A34A' }}
+                              >
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>{r.salaryArrears ? L('Pay this month', 'এই মাস পরিশোধ') : L('Pay', 'পরিশোধ')}</Text>
+                              </TouchableOpacity>
+                            ) : (
+                              <TouchableOpacity
+                                onPress={() => printSalaryPaymentVoucher(r, business, money, lang)}
+                                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' }}
+                              >
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>{L('Print', 'প্রিন্ট')}</Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
                         </View>
                       </View>
                     );
@@ -1133,11 +1291,14 @@ export function PayrollDashboard() {
 
               {/* Footer Totals */}
               <View style={{ backgroundColor: '#F8FAFC', borderTopWidth: 2, borderColor: '#CBD5E1', padding: 14, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}>
+                <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Salary arrears', 'বকেয়া বেতন')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: color.text }}>{money(monthly.records.reduce((sum, row) => sum + (row.salaryArrears ?? 0), 0))}</Text></View>
                 <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Basic Salary', 'মোট মূল বেতন')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: color.text }}>{money(monthly.summary.totalBasicSalary)}</Text></View>
+                <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total bonus', 'মোট বোনাস')}</Text><Text style={{ fontWeight: '700' }}>{money(monthly.records.reduce((sum, row) => sum + (row.bonus ?? 0), 0))}</Text></View>
+                <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total advances', 'মোট অগ্রিম বেতন')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: '#B91C1C' }}>{money(monthly.summary.totalSalaryAdvance ?? 0)}</Text></View>
                 <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Loan Adjustment', 'মোট লোন সমন্বয়')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: '#B91C1C' }}>{money(monthly.summary.totalLoanAdjustment)}</Text></View>
-                <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Net Salary', 'মোট নিট বেতন')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: color.primary }}>{money(monthly.summary.totalNetSalary)}</Text></View>
+                <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Net Salary', 'মোট নিট বেতন')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: color.primary }}>{money(monthly.summary.totalNetSalary + (monthly.summary.totalSalaryArrears ?? 0))}</Text></View>
                 <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Paid', 'মোট পরিশোধিত')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: '#15803D' }}>{money(monthly.summary.totalPaid)}</Text></View>
-                <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Pending', 'মোট বকেয়া')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: '#B45309' }}>{money(monthly.summary.totalPending)}</Text></View>
+                <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Pending', 'মোট বকেয়া')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: '#B45309' }}>{money(monthly.summary.totalPending + (monthly.summary.totalSalaryArrears ?? 0))}</Text></View>
               </View>
             </>
           )}
@@ -1228,6 +1389,37 @@ export function PayrollDashboard() {
               </View>
             </ScrollView>
           )}
+        </View>
+      ) : activeTab === 'advances' ? (
+        <View style={{ gap: 10 }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: color.text }}>{L('Total advances this month', 'চলতি মাসের মোট অগ্রিম বেতন')} · {money(employeesWithAdvances.reduce((sum, e) => sum + e.currentSalaryAdvance, 0))}</Text>
+          <ListTable<EmployeeRow> rows={employeesWithAdvances} rowKey={e => e.id} columns={[
+            { key: 'code', label: L('Employee ID', 'কর্মচারী আইডি'), render: e => <Text>{e.employeeCode}</Text> },
+            { key: 'name', label: L('Employee', 'কর্মচারী'), render: e => <Text>{e.name}</Text> },
+            { key: 'advance', label: L('Total advance', 'মোট অগ্রিম বেতন'), align: 'right', render: e => <Text>{money(e.currentSalaryAdvance)}</Text> },
+          ]} empty={<Text>{L('No advances paid this month.', 'চলতি মাসে কোনো অগ্রিম বেতন দেওয়া হয়নি।')}</Text>} />
+        </View>
+      ) : activeTab === 'arrears' ? (
+        <View style={{ gap: 10 }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: color.text }}>
+            {L('Total unpaid salary through last month', 'গত মাস পর্যন্ত মোট বকেয়া বেতন')} · {money(employeesWithArrears.reduce((sum, employee) => sum + employee.unpaidSalary, 0))}
+          </Text>
+          <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
+            <View style={{ flex: 1, minWidth: 620 }}>
+              <ListTable<EmployeeRow>
+                rows={employeesWithArrears}
+                rowKey={employee => employee.id}
+                columns={[
+                  { key: 'code', label: L('Employee ID', 'কর্মচারী আইডি'), render: e => <Text>{e.employeeCode}</Text> },
+                  { key: 'name', label: L('Employee name', 'কর্মচারীর নাম'), flex: 1.5, render: e => <Text>{e.name}</Text> },
+                  { key: 'phone', label: L('Phone', 'মোবাইল'), render: e => <Text>{numStr(e.phone)}</Text> },
+                  { key: 'months', label: L('Unpaid months', 'বকেয়া মাস'), align: 'right', render: e => <Text>{numStr(e.unpaidMonths)}</Text> },
+                  { key: 'salary', label: L('Unpaid salary', 'বকেয়া বেতন'), align: 'right', render: e => <Text style={{ fontWeight: '700' }}>{money(e.unpaidSalary)}</Text> },
+                ]}
+                empty={<Text style={{ color: color.muted }}>{L('No outstanding salary.', 'কোনো কর্মচারীর বেতন বকেয়া নেই।')}</Text>}
+              />
+            </View>
+          </ScrollView>
         </View>
       ) : (
         <View style={{ backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: color.line, overflow: 'hidden' }}>
@@ -1419,6 +1611,24 @@ export function PayrollDashboard() {
         </View>
       </Modal>
 
+      <Modal visible={!!advanceForm} transparent animationType="fade" onRequestClose={() => !advanceSaving && setAdvanceForm(null)}>
+        {advanceForm && <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(15,23,42,0.45)', padding: 16 }}>
+          <ScrollView style={{ width: '100%', maxWidth: 480, maxHeight: '90%', flexGrow: 0, backgroundColor: '#FFFFFF', borderRadius: 14 }} contentContainerStyle={{ padding: 18 }}>
+            <Text style={{ fontSize: 18, fontWeight: '800', marginBottom: 14 }}>{L('Salary advance for this month', 'চলতি মাসের অগ্রিম বেতন')}</Text>
+            <LabeledSelect label={L('Employee', 'কর্মচারী')} options={activeEmployeeOptions} value={advanceForm.employeeId} onSelect={employeeId => setAdvanceForm({ ...advanceForm, employeeId })} />
+            {advanceEmployee && !hasAdvanceLimit && <Text style={{ marginBottom: 12, color: '#B91C1C' }}>{L('Advance limits are unavailable. Reload payroll after updating the server.', 'অগ্রিমের সীমা পাওয়া যায়নি। সার্ভার আপডেটের পর পেরোল আবার খুলুন।')}</Text>}
+            {advanceEmployee && hasAdvanceLimit && <Text style={{ marginBottom: 12 }}>{L('Already advanced', 'ইতোমধ্যে অগ্রিম')} {money(advanceEmployee.currentSalaryAdvance)} · {L('Available', 'আরও দেওয়া যাবে')} {money(advanceEmployee.advanceAvailable)}</Text>}
+            <LabeledSelect label={L('Payment account', 'পেমেন্ট অ্যাকাউন্ট')} options={accountOptions} value={advanceForm.accountId} onSelect={accountId => setAdvanceForm({ ...advanceForm, accountId })} />
+            {insufficientAdvanceFunds && <Text style={{ marginBottom: 10, color: '#B91C1C' }}>{L('This account has insufficient funds. Select a funded account or add funds first.', 'এই অ্যাকাউন্টে পর্যাপ্ত টাকা নেই। পর্যাপ্ত ব্যালেন্সসহ অ্যাকাউন্ট বাছুন অথবা আগে টাকা জমা দিন।')}</Text>}
+            <LabeledInput label={L('Advance amount (৳)', 'অগ্রিমের পরিমাণ (৳)')} value={advanceForm.amount} onChangeText={amount => setAdvanceForm({ ...advanceForm, amount })} keyboardType="numeric" />
+            <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }}>
+              <TouchableOpacity disabled={advanceSaving} onPress={() => setAdvanceForm(null)} style={{ padding: 10 }}><Text>{L('Cancel', 'বাতিল')}</Text></TouchableOpacity>
+              <TouchableOpacity disabled={advanceSaving || !hasAdvanceLimit || !!insufficientAdvanceFunds} onPress={saveAdvance} style={{ padding: 10, backgroundColor: advanceSaving || !hasAdvanceLimit || insufficientAdvanceFunds ? color.muted : color.primary, borderRadius: 8 }}><Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{L('Pay advance', 'অগ্রিম দিন')}</Text></TouchableOpacity>
+            </View>
+          </ScrollView>
+        </View>}
+      </Modal>
+
       {/* 3. Employee Loan Modal */}
       <Modal visible={loanModalOpen} transparent animationType="fade" onRequestClose={() => setLoanModalOpen(false)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
@@ -1533,12 +1743,15 @@ export function PayrollDashboard() {
                     <Text style={{ fontSize: 13, color: color.muted }}>{L('Basic Salary', 'মূল বেতন')}</Text>
                     <Text style={{ fontSize: 13, fontWeight: '700', color: color.text }}>{money(payingRecord.basicSalary)}</Text>
                   </View>
+                  {!!payingRecord.extraArrears && <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text>{L('Additional arrears', 'অতিরিক্ত বকেয়া')}</Text><Text>{money(payingRecord.extraArrears)}</Text></View>}
+                  {!!payingRecord.bonus && <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text>{L('Bonus', 'বোনাস')}</Text><Text>{money(payingRecord.bonus)}</Text></View>}
+                  {!!payingRecord.salaryAdvance && <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text>{L('Salary advance', 'অগ্রিম বেতন')}</Text><Text>-{money(payingRecord.salaryAdvance)}</Text></View>}
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                     <Text style={{ fontSize: 13, color: color.muted }}>{L('Loan Adjustment', 'লোন সমন্বয়')}</Text>
                     <Text style={{ fontSize: 13, fontWeight: '700', color: '#B91C1C' }}>-{money(payingRecord.loanAdjustment)}</Text>
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderColor: color.line, paddingTop: 6, marginTop: 4 }}>
-                    <Text style={{ fontSize: 14, fontWeight: '800', color: color.text }}>{L('Net Payable Salary', 'নিট প্রদেয় বেতন')}</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: color.text }}>{L('Net pay for this month', 'এই মাসের নিট প্রদেয় বেতন')}</Text>
                     <Text style={{ fontSize: 16, fontWeight: '800', color: '#15803D' }}>{money(payingRecord.netSalary)}</Text>
                   </View>
                 </View>
@@ -1625,6 +1838,9 @@ export function PayrollDashboard() {
                     <Text style={{ fontWeight: '700', color: color.text, fontSize: 13 }}>{money(monthly.summary.totalBasicSalary)}</Text>
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                    <Text>{L('Total advances', 'মোট অগ্রিম বেতন')}</Text><Text>{money(monthly.summary.totalSalaryAdvance ?? 0)}</Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                     <Text style={{ color: color.muted, fontSize: 13 }}>{L('Total Loan Adjustment', 'মোট লোন সমন্বয়')}</Text>
                     <Text style={{ fontWeight: '700', color: '#B91C1C', fontSize: 13 }}>{money(monthly.summary.totalLoanAdjustment)}</Text>
                   </View>
@@ -1684,9 +1900,12 @@ export function PayrollDashboard() {
                 <Text style={{ fontSize: 15, fontWeight: '800', color: color.text }}>{detailRecord.employee.employeeCode} — {detailRecord.employee.name}</Text>
                 <Text style={{ fontSize: 13, color: color.muted }}>{detailRecord.employee.phone} • {formatMonthYear(detailRecord.payrollMonth, detailRecord.payrollYear, lang)}</Text>
                 <View style={{ backgroundColor: '#F8FAFC', borderRadius: 10, padding: 12, borderWidth: 1, borderColor: color.line, gap: 6, marginTop: 6 }}>
+                  {(detailRecord.salaryArrears ?? 0) > 0 && <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text style={{ color: color.muted }}>{L('Salary arrears', 'বকেয়া বেতন')}</Text><Text style={{ fontWeight: '700' }}>{money(detailRecord.salaryArrears ?? 0)}</Text></View>}
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text style={{ color: color.muted }}>{L('Basic Salary', 'মূল বেতন')}</Text><Text style={{ fontWeight: '700' }}>{money(detailRecord.basicSalary)}</Text></View>
+                  {!!detailRecord.bonus && <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text>{L('Bonus', 'বোনাস')}</Text><Text>{money(detailRecord.bonus)}</Text></View>}
+                  {!!detailRecord.salaryAdvance && <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text>{L('Salary advance', 'অগ্রিম বেতন')}</Text><Text>-{money(detailRecord.salaryAdvance)}</Text></View>}
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text style={{ color: color.muted }}>{L('Loan Adjustment', 'লোন সমন্বয়')}</Text><Text style={{ fontWeight: '700', color: '#B91C1C' }}>-{money(detailRecord.loanAdjustment)}</Text></View>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderColor: color.line, paddingTop: 6 }}><Text style={{ fontWeight: '800' }}>{L('Net Salary', 'নিট বেতন')}</Text><Text style={{ fontWeight: '800', color: color.primary }}>{money(detailRecord.netSalary)}</Text></View>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderColor: color.line, paddingTop: 6 }}><Text style={{ fontWeight: '800' }}>{L('Net Salary', 'নিট বেতন')}</Text><Text style={{ fontWeight: '800', color: color.primary }}>{money(detailRecord.netWithArrears ?? detailRecord.netSalary)}</Text></View>
                 </View>
 
                 {detailRecord.paymentStatus === 'paid' ? (
@@ -1821,13 +2040,14 @@ export function PayrollDashboard() {
               ) : (
                 <>
                   <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}>
-                    <View style={{ flex: 1, minWidth: 1120, width: '100%' }}>
+                    <View style={{ flex: 1, minWidth: 1380, width: '100%' }}>
                       <View style={{ flexDirection: 'row', backgroundColor: '#F1F5F9', borderBottomWidth: 1, borderColor: color.line, paddingVertical: 10, paddingHorizontal: 12 }}>
                         <Text style={{ width: 38, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('SL', 'ক্রম')}</Text>
                         <Text style={{ width: 90, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Employee ID', 'আইডি')}</Text>
                         <Text style={{ flex: 1.2, minWidth: 135, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Employee Name', 'নাম')}</Text>
                         <Text style={{ width: 110, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Phone', 'মোবাইল')}</Text>
                         <Text style={{ width: 98, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Basic', 'মূল বেতন')}</Text>
+                        <Text style={{ width: 98, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Advance', 'অগ্রিম বেতন')}</Text>
                         <Text style={{ width: 98, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Loan Adj.', 'লোন সমন্বয়')}</Text>
                         <Text style={{ width: 102, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Net Salary', 'নিট বেতন')}</Text>
                         <Text style={{ width: 120, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Account', 'অ্যাকাউন্ট')}</Text>
@@ -1844,6 +2064,7 @@ export function PayrollDashboard() {
                           <Text style={{ flex: 1.2, minWidth: 135, fontSize: 12, fontWeight: '700', color: color.text }}>{r.employee.name}</Text>
                           <Text style={{ width: 110, fontSize: 12, color: color.text }}>{numStr(r.employee.phone)}</Text>
                           <Text style={{ width: 98, fontSize: 12, color: color.text, textAlign: 'right' }}>{money(r.basicSalary)}</Text>
+                          <Text style={{ width: 98, fontSize: 12, color: color.text, textAlign: 'right' }}>{money(r.salaryAdvance ?? 0)}</Text>
                           <Text style={{ width: 98, fontSize: 12, color: r.loanAdjustment > 0 ? '#B91C1C' : color.muted, textAlign: 'right' }}>{money(r.loanAdjustment)}</Text>
                           <Text style={{ width: 102, fontSize: 12, fontWeight: '800', color: '#15803D', textAlign: 'right' }}>{money(r.netSalary)}</Text>
                           <Text numberOfLines={1} style={{ width: 120, fontSize: 12, color: color.text }}>{r.paymentAccount?.name || '—'}</Text>
@@ -1872,6 +2093,7 @@ export function PayrollDashboard() {
 
                   <View style={{ padding: 14, backgroundColor: '#EFF6FF', borderTopWidth: 2, borderColor: '#1E3A8A', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}>
                     <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Basic Salary', 'মোট মূল বেতন')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: color.text }}>{money(histData.summary.totalBasicSalary)}</Text></View>
+                    <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total advances', 'মোট অগ্রিম বেতন')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: '#B91C1C' }}>{money(histData.summary.totalSalaryAdvance ?? 0)}</Text></View>
                     <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Loan Adjustment', 'মোট লোন সমন্বয়')}</Text><Text style={{ fontSize: 15, fontWeight: '800', color: '#B91C1C' }}>{money(histData.summary.totalLoanAdjustment)}</Text></View>
                     <View><Text style={{ fontSize: 11, color: color.muted }}>{L('Total Net Salary Paid', 'মোট নিট বেতন পরিশোধ')}</Text><Text style={{ fontSize: 16, fontWeight: '800', color: '#15803D' }}>{money(histData.summary.totalPaid)}</Text></View>
                   </View>

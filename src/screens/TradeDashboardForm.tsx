@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -16,9 +16,10 @@ import { color, useMoney, useMoneyExact, useNum, toBnDigits, AccountPicker, Fiel
 import { parseNum, localeDigits, toEnDigits } from '../bn';
 import { AppIcon, icons } from '../icons';
 import { MonthCal } from '../screens';
+import { InvoiceProductRow } from '../InvoiceProductRow';
 import { BagUnit, kgPerUnit } from '../bags';
 import { api, SaleDetail, PurchaseDetail } from '../api';
-import { UnitNames, InvData, fmtTime, unitDetail, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription } from '../invoice';
+import { UnitNames, InvData, invoiceProductColumns, fmtTime, invoicePaidRows, savedInvoicePaidRows, unitDetail, buildInvoiceHTML, invoicePaymentAmount } from '../invoice';
 import { showEntryError } from '../entryDialog';
 import { partyBalanceSnapshot } from '../partyBalance';
 
@@ -44,6 +45,24 @@ interface TradeDashboardFormProps {
 }
 
 const DRAFT_STORAGE_KEY_PREFIX = 'chaler_arot_draft_';
+type TradeDraft = {
+  mode: TradeDashboardFormProps['mode']; savedAt: string; orderNo: string; memoNo: string; selectedPartyId: string;
+  partyCode: string; partyName: string; partyMobile: string; partyAddress: string;
+  billDate: string; items: FormItemLine[]; transportCost: string; transportPurchaseInvoiceNo?: string;
+  paymentAmounts?: Record<string, string>; paymentNote?: string; discount?: string;
+  expenseAccountId?: string; advanceToApply?: number; expressions?: Record<string, string>;
+};
+
+function readTradeDraft(key: string, mode: TradeDraft['mode']): TradeDraft | undefined {
+  try {
+    const draft = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (draft?.mode === mode && Array.isArray(draft.items) && draft.items.length &&
+        draft.items.every((item: FormItemLine) => item && typeof item.name === 'string' && typeof item.id === 'string')) {
+      return draft;
+    }
+  } catch {}
+}
+
 const SESSION_BILL_DATE_KEY = 'chaler_arot_session_bill_date';
 const DATE_LOCK_STORAGE_KEY = 'chaler_arot_is_date_locked';
 const LOCKED_DATE_STORAGE_KEY = 'chaler_arot_locked_date';
@@ -481,7 +500,41 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
     return b ? b.balance : 0;
   }, [selectedPartyId, bal, isSale]);
 
-  useEffect(() => { setAdvanceToApply(0); }, [selectedPartyId]);
+  const draftKey = `${DRAFT_STORAGE_KEY_PREFIX}${mode}${editId ? '_' + editId : ''}`;
+  const [readyDraftKey, setReadyDraftKey] = useState('');
+  const savedDraftTime = useRef<string>();
+  const advanceParty = useRef(selectedPartyId);
+  useEffect(() => {
+    if (advanceParty.current !== selectedPartyId) setAdvanceToApply(0);
+    advanceParty.current = selectedPartyId;
+  }, [selectedPartyId]);
+
+  useEffect(() => {
+    if (editLoading || readyDraftKey === draftKey) return;
+    setReadyDraftKey(draftKey);
+    const draft = readTradeDraft(draftKey, mode);
+    if (!draft) return;
+    savedDraftTime.current = draft.savedAt;
+    partyCodeEditedRef.current = true;
+    advanceParty.current = draft.selectedPartyId;
+    setSelectedPartyId(draft.selectedPartyId);
+    setPartyCode(draft.partyCode);
+    setPartyName(draft.partyName);
+    setPartyMobile(draft.partyMobile);
+    setPartyAddress(draft.partyAddress);
+    setOrderNo(draft.orderNo);
+    setMemoNo(draft.memoNo);
+    setBillDateState(draft.billDate);
+    setItems(draft.items);
+    setTransportCost(draft.transportCost);
+    setTransportPurchaseInvoiceNo(draft.transportPurchaseInvoiceNo ?? '');
+    setPaymentAmounts(draft.paymentAmounts ?? {});
+    setPaymentNote(draft.paymentNote ?? '');
+    setDiscount(draft.discount ?? '');
+    setAdvanceToApply(draft.advanceToApply ?? 0);
+    if (draft.expenseAccountId) setExpenseAccountId(draft.expenseAccountId);
+    calculationExpressions.current = draft.expressions ?? {};
+  }, [draftKey, mode, editLoading, readyDraftKey]);
 
   // Calculations
   const totalProductValue = useMemo(() => {
@@ -801,37 +854,39 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
     focusNextField('partyCode');
   }, [partyCode, findPartyByCode, onSelectParty, filteredParties, partyHighlightIdx, parties, focusNextField]);
 
-  // Save Draft to localStorage
-  const handleSaveDraft = useCallback(() => {
-    const draftData = {
-      mode,
-      orderNo,
-      memoNo,
-      selectedPartyId,
-      partyCode,
-      partyName,
-      partyMobile,
-      partyAddress,
-      billDate,
-      items,
-      transportCost,
-      paymentAmounts,
-      savedAt: new Date().toISOString(),
-    };
+  const draftData = useMemo(() => ({
+    mode, orderNo, memoNo, selectedPartyId, partyCode, partyName, partyMobile, partyAddress,
+    billDate, items, transportCost, transportPurchaseInvoiceNo, paymentAmounts, paymentNote, discount, advanceToApply, expenseAccountId,
+  }), [mode, orderNo, memoNo, selectedPartyId, partyCode, partyName, partyMobile, partyAddress,
+    billDate, items, transportCost, transportPurchaseInvoiceNo, paymentAmounts, paymentNote, discount, advanceToApply, expenseAccountId]);
+
+  const persistDraft = useCallback(() => {
     try {
-      if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-        localStorage.setItem(`${DRAFT_STORAGE_KEY_PREFIX}${mode}`, JSON.stringify(draftData));
-      }
-      setCopiedToast(tx('ড্রাফট সফলভাবে সংরক্ষণ করা হয়েছে', 'Draft saved'));
-      setTimeout(() => setCopiedToast(null), 2500);
+      const savedAt = new Date().toISOString();
+      localStorage.setItem(draftKey, JSON.stringify({ ...draftData, expressions: calculationExpressions.current, savedAt }));
+      savedDraftTime.current = savedAt;
+      return true;
     } catch {
-      Alert.alert(tx('ড্রাফট', 'Draft'), tx('ড্রাফট সফলভাবে সংরক্ষণ করা হয়েছে।', 'Draft saved.'));
+      setFormError(lang === 'bn' ? 'ড্রাফট সংরক্ষণ করা যায়নি।' : 'Could not save the draft.');
+      return false;
     }
-  }, [
-    mode, orderNo, memoNo, selectedPartyId, partyCode, partyName, partyMobile,
-    partyAddress, billDate, items, transportCost,
-    paymentAmounts
-  ]);
+  }, [draftKey, draftData, lang]);
+
+  const previousDraft = useRef<typeof draftData>();
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web' || readyDraftKey !== draftKey || submitting) return;
+    // Restoring a draft and resetting after confirmation establish a fresh baseline.
+    const changed = previousDraft.current && previousDraft.current !== draftData;
+    previousDraft.current = draftData;
+    if (changed) persistDraft();
+  }, [draftKey, readyDraftKey, submitting, draftData, persistDraft]);
+
+  const handleSaveDraft = useCallback(() => {
+    if (persistDraft()) {
+      setCopiedToast(lang === 'bn' ? 'ড্রাফট সফলভাবে সংরক্ষণ করা হয়েছে' : 'Draft saved');
+      setTimeout(() => setCopiedToast(null), 2500);
+    }
+  }, [persistDraft, lang]);
 
   // Reset form to clean state for a new entry (cursor starts at partyCode, pre-fills default customer/vendor)
   const resetForm = useCallback((nextNo?: number | string) => {
@@ -864,12 +919,66 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
     setPaymentNote('');
     setDiscount('');
     setTransportCost('');
+    setTransportPurchaseInvoiceNo('');
     setFormError('');
     setReviewSplitOpen(false);
     setActiveItemDropdownIdx(null);
     setPartyDropdownOpen(false);
     [50, 150, 300, 500].forEach(delay => setTimeout(focusCustomerInput, delay));
   }, [isSale, sales, purchases, defaultPartyCode, parties, focusCustomerInput]);
+
+  const invoiceLabels = (isSaleKind: boolean): InvData['labels'] => ({
+    shop: tx('চালের আড়ত', 'Chaler Arot'),
+    docTitle: isSaleKind ? tx('বিক্রয় ইনভয়েস', 'Sales invoice') : tx('ক্রয় ইনভয়েস', 'Purchase invoice'),
+    invoiceNo: tx('ইনভয়েস নম্বর', 'Invoice no.'), date: tx('তারিখ', 'Date'), time: tx('সময়', 'Time'),
+    partyLabel: isSaleKind ? tx('কাস্টমার', 'Customer') : tx('সরবরাহকারী', 'Vendor'),
+    mobile: tx('মোবাইল', 'Mobile'), product: tx('পণ্য', 'Product'), qty: tx('পরিমাণ', 'Quantity'), rate: tx('দর (প্রতি বস্তা)', 'Rate (per bag)'),
+    bags: tx('বস্তা', 'Bags'), kg: tx('কেজি', 'Kg'),
+    total: tx('মোট', 'Total'), paid: tx('পরিশোধ', 'Paid'), due: tx('বাকি', 'Due'), payDate: tx('পরবর্তী তারিখ', 'Next date'), thanks: tx('ধন্যবাদ, আবার আসবেন', 'Thank you for your business'),
+    previousDue: tx('আগের বাকি', 'Previous due'), amount: tx('পরিমাণ', 'Amount'), currentDue: tx(isSaleKind ? 'বর্তমান বাকি' : 'বর্তমান পাওনা', isSaleKind ? 'Current due' : 'Current payable'),
+    paymentBreakdown: tx('পেমেন্টের বিবরণ', 'Payment breakdown'), transactionId: tx('লেনদেন আইডি', 'Transaction ID'), description: tx('বিবরণ', 'Description'), account: tx('অ্যাকাউন্ট', 'Account'),
+    totalDue: tx('ইনভয়েস বাকি', 'Invoice due'), fullyPaid: tx('সম্পূর্ণ পরিশোধিত', 'Fully paid'), transportPayment: tx('পরিবহন পেমেন্ট', 'Transport payment'), advancePayment: tx('অগ্রিম পেমেন্ট সমন্বয়', 'Advance payment applied'), invoicePayment: tx('ইনভয়েস পেমেন্ট', 'Invoice payment'), purchaseInvoice: tx('ক্রয় ইনভয়েস', 'Purchase invoice'), salesInvoice: tx('বিক্রয় ইনভয়েস', 'Sales invoice'),
+  });
+
+  function reviewLine(item: FormItemLine) {
+    const product = products.find(p => p.id === item.productId || p.name === item.name);
+    const unit = item.unit || 'medium';
+    const per = kgPerUnit(product, unit);
+    const qty = parseNum(item.qty);
+    const rate = parseNum(item.rate);
+    const columns = invoiceProductColumns({ unit, enteredQty: qty, qtyKg: qty * per, rate: rate / per }, kgPerUnit(product, 'medium'), n, mr);
+    return { name: item.name, detail: '', ...columns, total: m(qty * rate) };
+  }
+
+  function previewInvoice() {
+    const preview = window.open('', '_blank');
+    if (!preview) {
+      showFormError(tx('প্রিভিউ দেখতে ব্রাউজারে পপ-আপ চালু করুন।', 'Allow pop-ups to view the invoice preview.'));
+      return;
+    }
+    const labels = invoiceLabels(isSale);
+    const total = totalProductValue - numDiscount;
+    const invoiceDate = billDate.trim() || today();
+    const doc: InvData = {
+      labels: { ...labels, docTitle: isSale ? tx('বিক্রয় ইনভয়েস প্রিভিউ', 'Sales invoice preview') : tx('ক্রয় ইনভয়েস প্রিভিউ', 'Purchase invoice preview'), invoiceNo: tx('মেমো নং', 'Memo no.') },
+      no: localeDigits(memoNo, lang),
+      date: localeDigits(invoiceDate, lang),
+      time: fmtTime(new Date().toISOString(), lang === 'bn'),
+      partyName, partyMobile: localeDigits(partyMobile, lang),
+      lines: items.filter(item => item.name.trim() && parseNum(item.qty) !== 0).map(reviewLine),
+      total: m(total), paid: m(totalPaid + selectedAdvance), due: m(invoiceDue - selectedAdvance),
+      fullyPaid: invoiceDue - selectedAdvance <= 0.005,
+      balanceSummary: { previousDue: m(prevDue), currentDue: m(totalDue) },
+      extra: numDiscount ? [{ label: tx('ছাড়', 'Discount'), value: m(numDiscount) }] : undefined,
+      paidRows: invoicePaidRows([
+        { method: 'cash', amount: numCash }, { method: 'bank', amount: numBank },
+        { method: 'transport', amount: isSale ? numTransport : 0 }, { method: 'advance', amount: selectedAdvance },
+      ], lang, mr),
+    };
+    preview.document.write(buildInvoiceHTML(doc));
+    preview.document.close();
+    preview.focus();
+  }
 
   // Direct invoice print handler
   const printDoc = useCallback((kind: 'sale' | 'purchase', id: string, targetWindow?: Window | null, balanceBefore?: number) => {
@@ -899,40 +1008,25 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           time: fmtTime(d.createdAt, lang === 'bn'),
           partyName: party?.name ?? (isSaleKind ? tx('ক্যাশ কাস্টমার', 'Cash customer') : tx('সরবরাহকারী', 'Vendor')),
           partyMobile: party?.mobile ?? '',
-          lines: d.items.map((it: any) => ({
-            name: it.productName,
-            detail: `${unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n)} • ${mr(it.rate)}/${tx('কেজি', 'kg')}`,
-            total: m(it.qtyKg * it.rate),
-          })),
+          lines: d.items.map(it => {
+            const columns = invoiceProductColumns(it, kgPerUnit(products.find(p => p.id === it.productId), 'medium'), n, mr);
+            const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
+            const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
+            return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
+          }),
           total: m(d.total),
           balanceSummary: { previousDue: m(previousDue), amount: m(d.total), currentDue: m(Math.round((previousDue + d.total - paymentTotals.paid) * 100) / 100) },
           paid: m(paymentTotals.paid),
           due: m(paymentTotals.due),
           fullyPaid: paymentTotals.fullyPaid,
-          payments: (d.payments ?? []).map((payment: any) => ({
-            transactionId: payment.transactionNo ?? payment.paymentNo ?? payment.id,
-            date: payment.date ? (lang === 'bn' ? localeDigits(payment.date, lang) : payment.date) : undefined,
-            description: invoicePaymentDescription({ ...payment, contraCustomerName: payment.contraCustomerName ?? (isSaleKind ? party?.name : undefined) }, lang),
-            accountName: payment.accountName,
-            amount: m(payment.amount),
-          })),
+          paidRows: savedInvoicePaidRows(d, moneyAccounts, lang, mr),
           next: d.nextDate,
           extra: belowCostLoss > 0 ? [{
             label: tx('ক্রয়দরের নিচে বিক্রির লোকসান', 'Loss on below-cost items'),
             value: `-${m(belowCostLoss)}`,
             tone: 'loss',
           }] : undefined,
-          labels: {
-            shop: tx('চালের আড়ত', 'Chaler Arot'),
-            docTitle: isSaleKind ? tx('বিক্রয় ইনভয়েস', 'Sales invoice') : tx('ক্রয় ইনভয়েস', 'Purchase invoice'),
-            invoiceNo: tx('ইনভয়েস নম্বর', 'Invoice no.'), date: tx('তারিখ', 'Date'), time: tx('সময়', 'Time'),
-            partyLabel: isSaleKind ? tx('কাস্টমার', 'Customer') : tx('সরবরাহকারী', 'Vendor'),
-            mobile: tx('মোবাইল', 'Mobile'), product: tx('পণ্য', 'Product'), qty: tx('পরিমাণ', 'Quantity'), rate: tx('দর', 'Rate'),
-            total: tx('মোট', 'Total'), paid: tx('পরিশোধ', 'Paid'), due: tx('বাকি', 'Due'), payDate: tx('পরবর্তী তারিখ', 'Next date'), thanks: tx('ধন্যবাদ, আবার আসবেন', 'Thank you for your business'),
-            previousDue: tx('আগের বাকি', 'Previous due'), amount: tx('পরিমাণ', 'Amount'), currentDue: tx(isSaleKind ? 'বর্তমান বাকি' : 'বর্তমান পাওনা', isSaleKind ? 'Current due' : 'Current payable'),
-            paymentBreakdown: tx('পেমেন্টের বিবরণ', 'Payment breakdown'), transactionId: tx('লেনদেন আইডি', 'Transaction ID'), description: tx('বিবরণ', 'Description'), account: tx('অ্যাকাউন্ট', 'Account'),
-            totalDue: tx('ইনভয়েস বাকি', 'Invoice due'), fullyPaid: tx('সম্পূর্ণ পরিশোধিত', 'Fully paid'), transportPayment: tx('পরিবহন পেমেন্ট', 'Transport payment'), advancePayment: tx('অগ্রিম পেমেন্ট সমন্বয়', 'Advance payment applied'), invoicePayment: tx('ইনভয়েস পেমেন্ট', 'Invoice payment'), purchaseInvoice: tx('ক্রয় ইনভয়েস', 'Purchase invoice'), salesInvoice: tx('বিক্রয় ইনভয়েস', 'Sales invoice'),
-          },
+          labels: invoiceLabels(isSaleKind),
         };
         w.document.open();
         w.document.write(buildInvoiceHTML(doc));
@@ -944,7 +1038,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
         if (w && !w.closed) w.close();
       }
     );
-  }, [lang, n, cTx, vTx, customers, vendors, m, tx]);
+  }, [lang, n, cTx, vTx, customers, vendors, products, moneyAccounts, m, mr, tx]);
 
   // Open Split Confirmation Modal after preliminary validation
   const handleOpenConfirm = useCallback(() => {
@@ -1288,6 +1382,14 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
         }
       } catch {}
 
+      try {
+        if (savedDraftTime.current && readTradeDraft(draftKey, mode)?.savedAt === savedDraftTime.current) {
+          localStorage.removeItem(draftKey);
+        }
+      } catch {}
+      previousDraft.current = undefined;
+      savedDraftTime.current = undefined;
+      calculationExpressions.current = {};
       resetForm(nextNo);
       setTimeout(focusCustomerInput, 150);
       setTimeout(focusCustomerInput, 350);
@@ -2597,69 +2699,21 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
               <Text style={{ fontSize: 16, fontWeight: '700', color: '#0F1E36' }}>{tx('পণ্যের তালিকা ও দর', 'Products and rates')}</Text>
                   </View>
 
-                  {items.filter(it => it.name.trim()).map((it, idx) => {
-                    const q = parseNum(it.qty) || 0;
-                    const r = parseNum(it.rate) || 0;
-                    const pr = parseNum(it.purchaseRate) || 0;
-                    const rowTotal = Math.round(q * r);
-                    const prod = products.find(p => p.id === it.productId || p.name === it.name);
-                    const bagKg = prod ? kgPerUnit(prod, it.unit || 'medium') : ((it.unit || 'medium') === 'kg' ? 1 : 50);
-                    const isRet = q < 0;
+                  <InvoiceProductRow header cells={[tx('পণ্য', 'Product'), tx('বস্তা', 'Bags'), tx('কেজি', 'Kg'), tx('দর (প্রতি বস্তা)', 'Rate (per bag)'), tx('মোট', 'Total')]} />
 
-                    return (
-                      <View
-                        key={it.id || idx}
-                        style={{
-                          backgroundColor: isRet ? '#FFF5F5' : '#F8FAFC',
-                          borderRadius: 10,
-                          padding: 12,
-                          marginBottom: 8,
-                          borderWidth: 1.5,
-                          borderColor: isRet ? '#FECACA' : '#E2E8F0',
-                        }}
-                      >
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                            <Text style={{ fontSize: 16, fontWeight: '700', color: '#1E293B' }}>{it.name}</Text>
-                            {isRet && (
-                              <View style={{ backgroundColor: '#FEE2E2', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, borderWidth: 1, borderColor: '#FCA5A5' }}>
-                                <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>{isSale ? tx('বিক্রয় ফেরত', 'Sales return') : tx('ক্রয় ফেরত', 'Purchase return')}</Text>
-                              </View>
-                            )}
-                          </View>
-                          <Text style={{ fontSize: 16, fontWeight: '800', color: isRet ? '#DC2626' : '#1c70b9' }}>
-                            {rowTotal !== 0 ? `${rowTotal < 0 ? '-' : ''}৳${toBnDigits(String(Math.abs(rowTotal)))}` : '০'}
-                          </Text>
-                        </View>
-
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 4 }}>
-
-                          <Text style={{ fontSize: 13, color: '#475569' }}>
-                            পরিমাণ: <Text style={{ fontWeight: '700', color: isRet ? '#DC2626' : undefined }}>
-                              {q < 0 ? '-' : ''}{lang === 'bn' ? toBnDigits(String(Math.abs(q))) : Math.abs(q)} {tx('বস্তা', 'bags')} ({q < 0 ? '-' : ''}{lang === 'bn' ? toBnDigits(String(Math.abs(Math.round(q * bagKg)))) : Math.abs(Math.round(q * bagKg))} {tx('কেজি', 'kg')})
-                            </Text>
-                          </Text>
-                          <Text style={{ fontSize: 13, color: '#475569' }}>
-                            {tx('দর:', 'Rate:')} <Text style={{ fontWeight: '700' }}>৳{lang === 'bn' ? toBnDigits(String(r)) : r}</Text>
-                          </Text>
-                          {!isSale && parseNum(it.otherCost) > 0 ? (
-                            <Text style={{ fontSize: 13, color: '#047857' }}>
-                              {tx('অন্যান্য খরচ:', 'Other cost:')} <Text style={{ fontWeight: '700' }}>৳{lang === 'bn' ? toBnDigits(String(parseNum(it.otherCost))) : parseNum(it.otherCost)}/{tx('বস্তা', 'bag')}</Text> ({tx('মোট:', 'Total:')} ৳{lang === 'bn' ? toBnDigits(String(Math.abs(q) * parseNum(it.otherCost))) : Math.abs(q) * parseNum(it.otherCost)})
-                            </Text>
-                          ) : null}
-                          {!isSale && parseNum(it.transportCost) > 0 ? (
-                            <Text style={{ fontSize: 13, color: '#0369A1' }}>
-                              {tx('পরিবহন খরচ:', 'Transport cost:')} <Text style={{ fontWeight: '700' }}>৳{localeDigits(String(parseNum(it.transportCost)), lang)}/{tx('বস্তা', 'bag')}</Text>
-                            </Text>
-                          ) : null}
-                          {isSale && pr > 0 ? (
-                            <Text style={{ fontSize: 13, color: '#B45309' }}>
-                              {tx('ক্রয় খরচ:', 'Cost:')} <Text style={{ fontWeight: '700' }}>৳{lang === 'bn' ? toBnDigits(String(pr)) : pr}</Text>
-                            </Text>
-                          ) : null}
-                        </View>
-                      </View>
-                    );
+                  {items.filter(it => it.name.trim()).map(it => {
+                    const line = reviewLine(it);
+                    const returned = parseNum(it.qty) < 0;
+                    const notes = [
+                      returned && (isSale ? tx('বিক্রয় ফেরত', 'Sales return') : tx('ক্রয় ফেরত', 'Purchase return')),
+                      isSale && parseNum(it.purchaseRate) > 0 && `${tx('ক্রয় খরচ:', 'Cost:')} ${mr(parseNum(it.purchaseRate))}`,
+                      !isSale && parseNum(it.otherCost) > 0 && `${tx('অন্যান্য খরচ/বস্তা', 'Other cost/bag')} ${mr(parseNum(it.otherCost))}`,
+                      !isSale && parseNum(it.transportCost) > 0 && `${tx('পরিবহন খরচ/বস্তা', 'Transport cost/bag')} ${mr(parseNum(it.transportCost))}`,
+                    ].filter(Boolean).join(' · ');
+                    return <View key={it.id}>
+                      <InvoiceProductRow cells={[line.name, line.bags, line.kg, line.rate, line.total]} returned={returned} />
+                      {notes ? <Text style={{ color: '#475569', fontSize: 12, padding: 4 }}>{notes}</Text> : null}
+                    </View>;
                   })}
 
                   <View style={{ marginTop: 8, paddingTop: 10, borderTopWidth: 1.5, borderTopColor: '#E2E8F0', flexDirection: 'row', justifyContent: 'space-between' }}>
@@ -2948,7 +3002,6 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       <Text style={{ fontSize: 22, fontWeight: '900', color: '#1E3A8A' }}>৳{toBnDigits(String(Math.round(totalDue)))}</Text>
                     </View>
 
-                    {/* TWO ACTION BUTTONS: Confirm on Top, then Confirm & Print */}
                     <View style={{ gap: 10, marginTop: 4 }}>
                       <TouchableOpacity
                         onPress={() => executeTransaction(null)}
@@ -2972,6 +3025,19 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                           {submitting ? 'প্রক্রিয়াধীন...' : 'নিশ্চিত করুন'}
                         </Text>
                       </TouchableOpacity>
+
+                      {Platform.OS === 'web' && (
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          onPress={previewInvoice}
+                          testID={`preview-${mode}-invoice`}
+                          disabled={submitting}
+                          style={{ minHeight: 44, borderRadius: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' }}
+                        >
+                          <AppIcon name={icons.search} size={18} iconColor="#1E40AF" />
+                          <Text style={{ color: '#1E40AF', fontSize: 15, fontWeight: '800' }}>{tx('প্রিভিউ', 'Preview')}</Text>
+                        </TouchableOpacity>
+                      )}
 
                       <TouchableOpacity
                         onPress={() => {

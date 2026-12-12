@@ -1,0 +1,10 @@
+ALTER TABLE "Payroll" ADD COLUMN "salaryAdvance" DOUBLE PRECISION NOT NULL DEFAULT 0;
+CREATE TABLE "SalaryAdvance" (
+  "id" TEXT PRIMARY KEY,
+  "payrollId" TEXT NOT NULL REFERENCES "Payroll"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  "date" TEXT NOT NULL,
+  "amount" DOUBLE PRECISION NOT NULL CHECK ("amount" > 0),
+  "accountId" TEXT NOT NULL REFERENCES "MoneyAccount"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX "SalaryAdvance_payrollId_idx" ON "SalaryAdvance"("payrollId");

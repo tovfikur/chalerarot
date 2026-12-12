@@ -4,6 +4,11 @@
 node_modules/
 */node_modules/
 backend/prisma/*
+!backend/prisma/migrations/
+backend/prisma/migrations/*
+!backend/prisma/migrations/20261206150000_payroll_management/
+!backend/prisma/migrations/20261212160000_salary_advances/
+!backend/prisma/migrations/20261212190000_payroll_bonus/
 backend/prisma/seed-users.ts
 
 # Build artifacts

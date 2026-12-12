@@ -377,6 +377,8 @@ export const api = {
     description?: string;
     requestId?: string;
   }) => req<EmployeeLoanRow>('/payroll/loans', { method: 'POST', body: JSON.stringify(body) }),
+  createSalaryAdvance: (body: { employeeId: string; accountId: string; amount: number; requestId: string }) =>
+    req<{ id: string }>('/payroll/advances', { method: 'POST', body: JSON.stringify(body) }),
   payrollMonthly: (month: number, year: number) =>
     req<PayrollMonthlyRes>(`/payroll/monthly?month=${month}&year=${year}`),
   payrollHistory: (month: number, year: number) =>
@@ -386,6 +388,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ month, year }),
     }),
+  updatePayrollAmounts: (id: string, body: { amounts: Record<string, number>; updatedAt?: string; previousArrears: number }) =>
+    req<{ id: string }>(`/payroll/${id}/amounts`, { method: 'PATCH', body: JSON.stringify(body) }),
   payPayroll: (id: string, body: { paymentAccountId: string; paymentDate: string }) =>
     req<PayrollRecordRow>(`/payroll/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
   payAllPayroll: (body: { month: number; year: number; paymentAccountId: string; paymentDate: string; requestId?: string }) =>
@@ -403,6 +407,10 @@ export type EmployeeRow = {
   address: string;
   basicSalary: number;
   isActive: boolean;
+  unpaidSalary: number;
+  unpaidMonths: number;
+  currentSalaryAdvance: number;
+  advanceAvailable: number;
   outstandingLoan: number;
   activeLoansCount: number;
   totalMonthlyInstallment: number;
@@ -453,6 +461,13 @@ export type PayrollRecordRow = {
   basicSalary: number;
   loanAdjustment: number;
   netSalary: number;
+  salaryAdvance?: number;
+  salaryArrears?: number;
+  updatedAt?: string;
+  bonus?: number;
+  extraArrears?: number;
+  previousUnpaidSalary?: number;
+  netWithArrears?: number;
   paymentStatus: 'pending' | 'paid' | 'partially_paid' | 'cancelled' | string;
   paymentAccountId?: string | null;
   paymentDate?: string | null;
@@ -488,6 +503,8 @@ export type PayrollMonthlyRes = {
     paidCount: number;
     pendingCount: number;
     totalBasicSalary: number;
+    totalSalaryArrears?: number;
+    totalSalaryAdvance?: number;
     totalLoanAdjustment: number;
     totalNetSalary: number;
     totalPaid: number;

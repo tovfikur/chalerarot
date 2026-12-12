@@ -259,6 +259,9 @@ export function buildSalaryPaymentVoucherHTML(
           <td>${isBn ? 'মোট লোন সমন্বয়' : 'Total Loan Adjustment'}</td>
           <td class="r" style="color:${rec.loanAdjustment > 0 ? '#B91C1C' : '#0F172A'};">${rec.loanAdjustment > 0 ? '-' : ''}${esc(money(rec.loanAdjustment))}</td>
         </tr>
+        ${rec.extraArrears ? `<tr><td>${isBn ? 'অতিরিক্ত বকেয়া' : 'Additional arrears'}</td><td class="r">${esc(money(rec.extraArrears))}</td></tr>` : ''}
+        ${rec.bonus ? `<tr><td>${isBn ? 'বোনাস' : 'Bonus'}</td><td class="r">${esc(money(rec.bonus))}</td></tr>` : ''}
+        ${rec.salaryAdvance ? `<tr><td>${isBn ? 'অগ্রিম বেতন' : 'Salary advance'}</td><td class="r">-${esc(money(rec.salaryAdvance))}</td></tr>` : ''}
         ${adjLines}
         <tr class="total-row">
           <td>${isBn ? 'নিট পরিশোধিত বেতন' : 'Net Salary Paid'}</td>
@@ -304,6 +307,9 @@ export function buildPayrollHistoryA4HTML(
       <td><strong>${esc(r.employee.name)}</strong></td>
       <td>${esc(d(r.employee.phone))}</td>
       <td class="r">${esc(money(r.basicSalary))}</td>
+      <td class="r">${esc(money(r.bonus ?? 0))}</td>
+      <td class="r">${esc(money(r.extraArrears ?? 0))}</td>
+      <td class="r">${esc(money(r.salaryAdvance ?? 0))}</td>
       <td class="r">${esc(money(r.loanAdjustment))}</td>
       <td class="r"><strong>${esc(money(r.netSalary))}</strong></td>
       <td>${esc(r.paymentAccount?.name || '—')}</td>
@@ -360,6 +366,9 @@ export function buildPayrollHistoryA4HTML(
         <th>${isBn ? 'কর্মচারীর নাম' : 'Employee Name'}</th>
         <th>${isBn ? 'মোবাইল' : 'Phone'}</th>
         <th class="r">${isBn ? 'মূল বেতন' : 'Basic Salary'}</th>
+        <th class="r">${isBn ? 'বোনাস' : 'Bonus'}</th>
+        <th class="r">${isBn ? 'অতিরিক্ত বকেয়া' : 'Additional arrears'}</th>
+        <th class="r">${isBn ? 'অগ্রিম বেতন' : 'Salary Advance'}</th>
         <th class="r">${isBn ? 'লোন সমন্বয়' : 'Loan Adjustment'}</th>
         <th class="r">${isBn ? 'নিট বেতন' : 'Net Salary'}</th>
         <th>${isBn ? 'পেমেন্ট অ্যাকাউন্ট' : 'Payment Account'}</th>
@@ -373,6 +382,9 @@ export function buildPayrollHistoryA4HTML(
       <tr>
         <td colspan="4" class="r">${isBn ? 'সর্বমোট' : 'Grand Total'}</td>
         <td class="r">${esc(money(totalBasic))}</td>
+        <td class="r">${esc(money(records.reduce((sum, r) => sum + (r.bonus ?? 0), 0)))}</td>
+        <td class="r">${esc(money(records.reduce((sum, r) => sum + (r.extraArrears ?? 0), 0)))}</td>
+        <td class="r">${esc(money(records.reduce((sum, r) => sum + (r.salaryAdvance ?? 0), 0)))}</td>
         <td class="r">${esc(money(totalLoan))}</td>
         <td class="r">${esc(money(totalNet))}</td>
         <td colspan="4"></td>

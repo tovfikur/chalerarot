@@ -417,6 +417,7 @@ model LabourPayment {
 // MoneyAccount is the only place an account's opening balance lives; the
 // current balance is always derived from it plus the MoneyMovement ledger.
 model MoneyAccount {
+  salaryAdvances SalaryAdvance[]
   id             String   @id @default(cuid())
   name           String
   type           String   @default("cash") // cash | bank | bkash | nagad | rocket
@@ -732,6 +733,13 @@ model Payroll {
   basicSalary      Float
   loanAdjustment   Float                @default(0)
   netSalary        Float
+  extraArrears      Float                @default(0)
+  priorArrearsCap   Float?
+  advanceCorrection Float                @default(0)
+  manualLoan        Float?
+  bonus            Float                @default(0)
+  salaryAdvance    Float                @default(0)
+  advances         SalaryAdvance[]
   paymentStatus    String               @default("pending") // pending | paid | cancelled
   paymentAccountId String?
   paymentAccount   MoneyAccount?        @relation(fields: [paymentAccountId], references: [id], onDelete: Restrict)
@@ -764,5 +772,18 @@ model EmployeeLoanAdjustment {
 
   @@index([employeeId])
   @@index([employeeLoanId])
+  @@index([payrollId])
+}
+
+model SalaryAdvance {
+  id        String   @id
+  payrollId String
+  payroll   Payroll  @relation(fields: [payrollId], references: [id], onDelete: Restrict)
+  date      String
+  amount    Float
+  accountId String
+  account   MoneyAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+
   @@index([payrollId])
 }
