@@ -1214,14 +1214,18 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
         label('Total', 'মোট'),
         label('Cash Paid', 'ক্যাশ পরিশোধিত'),
         label('Bank Paid', 'ব্যাংক পরিশোধিত'),
+        label('Discount', 'ডিসকাউন্ট'),
+        label('Other expenses', 'অন্যান্য খরচ'),
         label('Due', 'বাকি'),
         label('Status', 'অবস্থা'),
+        label('Note', 'নোট'),
       ];
       const purchaseRows = (records: PurchaseRec[]): ReportRow[] => records.flatMap(row => {
         const party = vendors.find(vendor => vendor.id === row.vendorId);
         const directPayments = vTx.filter(tx => tx.kind === 'payment' && tx.purchaseId === row.id);
         const cashPaid = row.cashPaid ?? directPayments.filter(tx => (tx.method ?? 'cash') === 'cash').reduce((sum, tx) => sum + tx.amount, 0);
         const bankPaid = row.bankPaid ?? directPayments.filter(tx => tx.method && tx.method !== 'cash').reduce((sum, tx) => sum + tx.amount, 0);
+        const note = row.paymentNote ?? [...new Set(directPayments.map(tx => tx.note?.trim()).filter(Boolean))].join(' · ');
         const itemLines = row.items?.length ? row.items : [{ productId: '', productName: '', productCode: '', unit: '', enteredQty: 0, qtyKg: 0, rate: 0 }];
         return itemLines.map((item, index) => {
           const lineTotal = item.qtyKg * item.rate;
@@ -1245,8 +1249,11 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
               m(lineTotal),
               index === 0 ? m(cashPaid) : '',
               index === 0 ? m(bankPaid) : '',
+              index === 0 && row.discount != null ? mr(row.discount) : '',
+              item.otherCostTotal != null ? mr(item.otherCostTotal) : '',
               index === 0 ? m(row.due) : '',
               index === 0 ? row.status === 'paid' ? label('Paid', 'পরিশোধিত') : row.status === 'partial' ? label('Partial', 'আংশিক') : label('Due', 'বাকি') : '',
+              index === 0 ? note : '',
             ],
           };
         });
@@ -1331,7 +1338,7 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
           sections.push({ title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en, columns: salesColumns, rightAlignColumns: [9, 10, 11, 12, 13, 14], rows: salesRows(records) });
         } else if (type === 'purchases') {
           const records = purchases.filter(row => inRange(row.date) && (!reportSupplierId || row.vendorId === reportSupplierId) && productMatches(row.items));
-          sections.push({ title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en, columns: purchaseColumns, rightAlignColumns: [9, 10, 11, 12, 13, 14], rows: purchaseRows(records) });
+          sections.push({ title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en, columns: purchaseColumns, rightAlignColumns: [8, 9, 10, 11, 12, 13, 14, 15, 16], rows: purchaseRows(records) });
         } else if (type === 'collections' || type === 'supplierPayments') {
           const customerKind = type === 'collections';
           const rowsSource = customerKind ? cTx : vTx;

@@ -20,6 +20,7 @@ export type InvData = {
   no: string; date: string; time: string;
   partyName: string; partyMobile: string;
   lines: InvLine[]; total: string; paid: string; due: string; next?: string;
+  quantityTotals?: { bags: string; kg: string };
   labels: InvLabels;
   extra?: { label: string; value: string; tone?: 'loss' }[];
   payments?: { transactionId: string; date?: string; description?: string; accountName?: string; amount: string }[];
@@ -39,7 +40,14 @@ export function invoiceProductColumns(
   const byWeight = item.unit === 'kg' || item.unit === 'ton';
   const bags = byWeight ? item.qtyKg / mediumBagKg : item.enteredQty;
   const kgPerBag = byWeight ? mediumBagKg : bags ? item.qtyKg / bags : 0;
-  return { bags: number(bags), kg: number(item.qtyKg), rate: kgPerBag ? money(item.rate * kgPerBag) : '—' };
+  return { bagCount: bags, qtyKg: item.qtyKg, bags: number(bags), kg: number(item.qtyKg), rate: kgPerBag ? money(item.rate * kgPerBag) : '—' };
+}
+
+export function invoiceQuantityTotals(lines: { bagCount: number; qtyKg: number }[], format: (value: number) => string) {
+  return {
+    bags: format(lines.reduce((sum, line) => sum + line.bagCount, 0)),
+    kg: format(lines.reduce((sum, line) => sum + line.qtyKg, 0)),
+  };
 }
 
 // Actual transaction UOM plus converted KG (never KG-only).
@@ -164,8 +172,11 @@ export function buildInvoiceHTML(d: InvData): string {
   const rows = hasTabularCols
     ? d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="num">${esc(l.bags ?? '')}</td><td class="num">${esc(l.kg ?? '')}</td><td class="num">${esc(l.rate ?? '')}</td><td class="amount">${esc(l.total)}</td></tr>`).join('')
     : d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="details">${esc(l.detail)}</td><td class="amount">${esc(l.total)}</td></tr>`).join('');
+  const totalsFooter = hasTabularCols && d.quantityTotals
+    ? `<tfoot><tr><th scope="row">${esc(L.total)}</th><th class="num">${esc(d.quantityTotals.bags)}</th><th class="num">${esc(d.quantityTotals.kg)}</th><th></th><th class="amount">${esc(d.total)}</th></tr></tfoot>`
+    : '';
   const itemsTable = hasTabularCols
-    ? `<table class="items-5"><colgroup>${invoiceColumnWidths.map(width => `<col style="width:${width}%">`).join('')}</colgroup><thead><tr><th>${esc(L.product)}</th><th class="num">${esc(L.bags ?? 'বস্তা')}</th><th class="num">${esc(L.kg ?? 'কেজি')}</th><th class="num">${esc(L.rate)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`
+    ? `<table class="items-5"><colgroup>${invoiceColumnWidths.map(width => `<col style="width:${width}%">`).join('')}</colgroup><thead><tr><th>${esc(L.product)}</th><th class="num">${esc(L.bags ?? 'বস্তা')}</th><th class="num">${esc(L.kg ?? 'কেজি')}</th><th class="num">${esc(L.rate)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody>${totalsFooter}</table>`
     : `<table class="items"><thead><tr><th>${esc(L.product)}</th><th>${esc(L.description)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`;
   const paidRows = d.paidRows?.length ? d.paidRows : [{ label: L.paid, amount: d.paid }];
   return `<!DOCTYPE html><html><head><meta charset="utf-8" />
@@ -202,7 +213,7 @@ export function buildInvoiceHTML(d: InvData): string {
 <div class="row"><span>${esc(L.partyLabel)}</span><span>${esc(d.partyName)}</span></div>
 ${d.partyMobile ? `<div class="row"><span>${esc(L.mobile)}</span><span>${esc(d.partyMobile)}</span></div>` : ''}
 ${itemsTable}
-<div class="summary"><div class="row big"><span>${esc(L.total)}</span><span>${esc(d.total)}</span></div></div>
+${totalsFooter ? '' : `<div class="summary"><div class="row big"><span>${esc(L.total)}</span><span>${esc(d.total)}</span></div></div>`}
 ${d.hidePay ? '' : `<div class="summary">${paidRows.map(row => `<div class="row"><span>${esc(row.label)}</span><span>${esc(row.amount)}</span></div>`).join('')}
 ${d.fullyPaid ? `<div class="row"><span>${esc(L.fullyPaid)}</span><span>✓</span></div>` : `<div class="row"><span>${esc(L.totalDue)}</span><span>${esc(d.due)}</span></div>`}</div>`}
 ${d.balanceSummary ? `<div class="summary"><div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div>${d.balanceSummary.amount ? `<div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div>` : ''}<div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div></div>` : ''}

@@ -165,6 +165,8 @@ model Purchase {
   id       String  @id @default(cuid())
   vendorId String
   vendor   Vendor  @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  discount Float?
+  paymentNote String?
   date     String // YYYY-MM-DD
   total    Float
   paid     Float   @default(0)

@@ -7,7 +7,7 @@ import { AppIcon, icons } from './icons';
 import { RGrid, TwoPanel, FormGrid, useFs, useBreakpoint } from './responsive';
 import { SearchToggle, SearchableSelect, SearchDropdown, NoResult, matchProduct, matchParty, codeStartsWith } from './search';
 import { api, ApiError, type TxnPayment, type SettlementStatus, DetailItem, RecvDetail, PayDetail, TrashItem, SaleDetail, PurchaseDetail, ReturnDetail, ReturnableTxn, type AccountType, type Expense, type MoneyBalance, type MoneyMethod, type MoneyMovementRow, type ChartAccountRow, type SavedJournalEntry, type JournalWrite } from './api';
-import { unitDetail, savedInvoicePaidRows, invoiceProductColumns, fmtTime, buildInvoiceText, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription, InvData, UnitNames } from './invoice';
+import { unitDetail, savedInvoicePaidRows, invoiceProductColumns, invoiceQuantityTotals, fmtTime, buildInvoiceText, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription, InvData, UnitNames } from './invoice';
 import { tp, Key } from './i18n';
 import { toEnDigits, toBnDigits, parseNum, localeDigits } from './bn';
 import { printReport, printedAtStamp, downloadReportXLSX, downloadReportHTML, type ReportDoc, type ReportRow } from './report';
@@ -3419,18 +3419,20 @@ function useInvoice() {
       ? sd.items.reduce((sum, item) => sum + Math.max(0, (item.unitCost ?? 0) - item.rate) * Math.max(0, item.qtyKg), 0)
       : 0;
     const paymentTotals = invoicePaymentAmount(d.payments, d.paid, d.total);
+    const lines = d.items.map(it => {
+      const columns = invoiceProductColumns(it, kgPerUnit(products.find(p => p.id === it.productId), 'medium'), n, mr);
+      const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
+      const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
+      return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
+    });
     return {
       no: (d.invoiceNo ?? '').toString(),
       date: fd(d.date),
       time: fmtTime(d.createdAt, lang === 'bn'),
       partyName: party?.name ?? t('cashSale'),
       partyMobile: localeDigits(party?.mobile, lang),
-      lines: d.items.map(it => {
-        const columns = invoiceProductColumns(it, kgPerUnit(products.find(p => p.id === it.productId), 'medium'), n, mr);
-        const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
-        const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
-        return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
-      }),
+      lines,
+      quantityTotals: invoiceQuantityTotals(lines, n),
       total: m(d.total),
       balanceSummary: partySnapshot ? { previousDue: m(partySnapshot.previousDue), ...(isSale ? { amount: m(d.total) } : {}), currentDue: m(Math.round((partySnapshot.previousDue + d.total - paymentTotals.paid) * 100) / 100) } : undefined,
       paid: m(paymentTotals.paid),
@@ -3641,7 +3643,9 @@ export function InvoiceModal({ kind, id, onClose, onReturn, onBack, onEdit }: {
               <InvoiceProductRow key={index} cells={[line.name, line.bags ?? '—', line.kg ?? '—', line.rate ?? '—', line.total]} />
             ))}
             {(extra.discount ?? 0) > 0 ? <Row left={t('discount')} right={`-${m(extra.discount!)}`} /> : null}
-            <Row left={doc.labels.total} right={doc.total} />
+            {doc.quantityTotals ? (
+              <InvoiceProductRow header cells={[doc.labels.total, doc.quantityTotals.bags, doc.quantityTotals.kg, '', doc.total]} />
+            ) : <Row left={doc.labels.total} right={doc.total} />}
             <Row left={doc.labels.paid} right={doc.paid} />
             <Row left={doc.labels.due} right={doc.due} neg />
             {doc.next ? <Row left={doc.labels.payDate} right={doc.next} /> : null}

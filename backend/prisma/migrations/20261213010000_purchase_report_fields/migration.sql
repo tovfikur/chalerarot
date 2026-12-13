@@ -1,0 +1,1 @@
+ALTER TABLE "Purchase" ADD COLUMN "discount" DOUBLE PRECISION, ADD COLUMN "paymentNote" TEXT;

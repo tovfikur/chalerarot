@@ -371,8 +371,10 @@ async function editPurchase(req: Request, res: Response) {
         savedItems.push({ productId: product.id, unit: line.unit, enteredQty, qtyKg, rate, unitCost, otherCost, transportCost });
         await writeMovement(t, product.id, { type: 'PURCHASE', bucket: 'sellable', qtyKg, unitCost, date: day, refId: old.id });
       }
+      const discount = Math.min(total, Math.max(0, round2(num(req.body.discount, old.discount ?? 0))));
+      total = round2(total - discount);
       const cappedPay = Math.min(pay, total); const due = round2(total - cappedPay);
-      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems } } });
+      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, discount, paymentNote: paymentNote ?? null, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems } } });
       const postPayment = async (amount: number, acc: any) => {
         const payment = await t.vendorPayment.create({ data: { paymentNo: await nextPaymentNo(t), vendorId: vendor.id, purchaseId: old.id, amount, date: day, note: paymentNote ?? null } });
         await recordMovement(t, { accountId: acc.id, method: acc.type, direction: 'out', amount, date: day, sourceType: 'purchase', sourceId: `${old.id}:${payment.id}`, note: paymentNote ?? old.invoiceNo });
@@ -931,7 +933,7 @@ tx.get('/purchases/:id', async (req: Request, res: Response) => {
   const displayPaid = Math.min(netTotal, Math.max(0, round2(st?.paid ?? p.paid)));
   const displayDue = Math.max(0, round2(st?.due ?? (netTotal - displayPaid)));
   res.json({
-    id: p.id, invoiceNo: p.invoiceNo, date: p.date, createdAt: p.createdAt,
+    id: p.id, invoiceNo: p.invoiceNo, date: p.date, createdAt: p.createdAt, discount: p.discount, paymentNote: p.paymentNote,
     total: returnTotal > 0 ? netTotal : p.total,
     paid: returnTotal > 0 ? displayPaid : (st?.paid ?? p.paid),
     due: returnTotal > 0 ? displayDue : (st?.due ?? p.due),
@@ -1064,7 +1066,8 @@ tx.post('/purchases', async (req: Request, res: Response) => {
       }
 
       totalPos = round2(totalPos);
-      const grossTotal = totalPos;
+      const discount = Math.min(totalPos, Math.max(0, round2(num(req.body.discount))));
+      const grossTotal = round2(totalPos - discount);
       const netInvoiceTotal = Math.max(0, round2(grossTotal - returnTotalAmount));
       const cappedPayP = Math.min(pay, netInvoiceTotal);
       const due = Math.round((netInvoiceTotal - cappedPayP) * 100) / 100;
@@ -1084,7 +1087,7 @@ tx.post('/purchases', async (req: Request, res: Response) => {
       const pur = await t.purchase.create({
         data: {
           id: purchaseId,
-          vendorId: String(vendorId), date: day,
+          vendorId: String(vendorId), date: day, discount, paymentNote: paymentNote ?? null,
           total: grossTotal,
           paid: cappedPayP,
           due,
@@ -1309,7 +1312,7 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     lifetimeFinance(),
     db.stockMovement.findMany({ where: { type: { in: ['ADJUSTMENT', 'REVALUE'] }, bucket: 'sellable' }, include: { product: { select: { name: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     db.saleItem.findMany({ select: { saleId: true, includeInLandingBags: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, product: { select: { name: true, code: true } } } }),
-    db.purchaseItem.findMany({ select: { purchaseId: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, product: { select: { name: true, code: true } } } }),
+    db.purchaseItem.findMany({ select: { purchaseId: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, otherCost: true, product: { select: { name: true, code: true, mediumBagKg: true } } } }),
   ]);
   const saleLinesById = new Map<string, { includeInLandingBags: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[]>();
   for (const line of saleLines) {
@@ -1317,10 +1320,10 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     list.push({ includeInLandingBags: line.includeInLandingBags, productId: line.productId, productName: line.product.name, productCode: line.product.code ?? undefined, unit: line.unit, enteredQty: line.enteredQty, qtyKg: line.qtyKg, rate: line.rate });
     saleLinesById.set(line.saleId, list);
   }
-  const purchaseLinesById = new Map<string, { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[]>();
+  const purchaseLinesById = new Map<string, { otherCostTotal: number; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[]>();
   for (const line of purchaseLines) {
     const list = purchaseLinesById.get(line.purchaseId) ?? [];
-    list.push({ productId: line.productId, productName: line.product.name, productCode: line.product.code ?? undefined, unit: line.unit, enteredQty: line.enteredQty, qtyKg: line.qtyKg, rate: line.rate });
+    list.push({ otherCostTotal: round2(line.otherCost * line.qtyKg / (line.product.mediumBagKg || 50)), productId: line.productId, productName: line.product.name, productCode: line.product.code ?? undefined, unit: line.unit, enteredQty: line.enteredQty, qtyKg: line.qtyKg, rate: line.rate });
     purchaseLinesById.set(line.purchaseId, list);
   }
   const retNo = new Map(rets.map(r => [r.id, r.returnNo ?? '']));
@@ -1427,7 +1430,7 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     purchases: purchases.map(p => {
       const st = purSet.get(p.id);
       const breakdown = purchasePaymentBreakdown.get(p.id);
-      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [] };
+      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, discount: p.discount, paymentNote: p.paymentNote, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [] };
     }),
     customerPayments: customerPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), customerId: p.customerId ?? 'cash', amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, saleId: p.saleId ?? undefined, method: p.returnId ? undefined : (inMethod.get(`p:${p.id}`) ?? (p.saleId ? inMethod.get(`s:${p.saleId}`) : undefined)), accountId: p.returnId ? undefined : inAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : inAccount.get(p.id)?.accountName })),
     vendorPayments: vendorPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), vendorId: p.vendorId, amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, purchaseId: p.purchaseId ?? undefined, method: p.returnId ? undefined : (outMethod.get(p.id) ?? purchaseMethod.get(`vp:${p.id}`) ?? (p.purchaseId ? purchaseMethod.get(`p:${p.purchaseId}`) : undefined)), accountId: p.returnId ? undefined : outAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : outAccount.get(p.id)?.accountName })),

@@ -19,7 +19,7 @@ import { MonthCal } from '../screens';
 import { InvoiceProductRow } from '../InvoiceProductRow';
 import { BagUnit, kgPerUnit } from '../bags';
 import { api, SaleDetail, PurchaseDetail } from '../api';
-import { UnitNames, InvData, invoiceProductColumns, fmtTime, invoicePaidRows, savedInvoicePaidRows, unitDetail, buildInvoiceHTML, invoicePaymentAmount } from '../invoice';
+import { UnitNames, InvData, invoiceProductColumns, invoiceQuantityTotals, fmtTime, invoicePaidRows, savedInvoicePaidRows, unitDetail, buildInvoiceHTML, invoicePaymentAmount } from '../invoice';
 import { showEntryError } from '../entryDialog';
 import { partyBalanceSnapshot } from '../partyBalance';
 
@@ -446,7 +446,8 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       setPartyName(party?.name ?? (mode === 'sale' ? (doc as SaleDetail).customer?.name ?? '' : (doc as PurchaseDetail).vendor.name));
       setPartyMobile(party?.mobile ?? ''); setPartyAddress(party?.address ?? '');
       setMemoNo(doc.invoiceNo ?? ''); setBillDate(`${doc.date.slice(8, 10)}/${doc.date.slice(5, 7)}/${doc.date.slice(0, 4)}`);
-      setDiscount(mode === 'sale' ? String((doc as SaleDetail).discount ?? 0) : '');
+      setDiscount(String(doc.discount ?? ''));
+      if (mode === 'purchase') setPaymentNote((doc as PurchaseDetail).paymentNote ?? doc.payments?.find(p => p.note && !p.advance && !p.transportPayment)?.note ?? '');
       setItems(doc.items.filter(line => line.productId && line.enteredQty > 0).map((line, index) => {
         const product = products.find(p => p.id === line.productId);
         const unit = (line.unit || 'medium') as BagUnit;
@@ -947,8 +948,11 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
     const qty = parseNum(item.qty);
     const rate = parseNum(item.rate);
     const columns = invoiceProductColumns({ unit, enteredQty: qty, qtyKg: qty * per, rate: rate / per }, kgPerUnit(product, 'medium'), n, mr);
-    return { name: item.name, detail: '', ...columns, total: m(qty * rate) };
+    return { item, name: item.name, detail: '', ...columns, total: m(qty * rate) };
   }
+
+  const reviewLines = reviewSplitOpen ? items.filter(item => item.name.trim()).map(reviewLine) : [];
+  const reviewTotals = invoiceQuantityTotals(reviewLines, n);
 
   function previewInvoice() {
     const preview = window.open('', '_blank');
@@ -958,6 +962,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
     }
     const labels = invoiceLabels(isSale);
     const total = totalProductValue - numDiscount;
+    const lines = items.filter(item => item.name.trim() && parseNum(item.qty) !== 0).map(reviewLine);
     const invoiceDate = billDate.trim() || today();
     const doc: InvData = {
       labels: { ...labels, docTitle: isSale ? tx('বিক্রয় ইনভয়েস প্রিভিউ', 'Sales invoice preview') : tx('ক্রয় ইনভয়েস প্রিভিউ', 'Purchase invoice preview'), invoiceNo: tx('মেমো নং', 'Memo no.') },
@@ -965,7 +970,8 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       date: localeDigits(invoiceDate, lang),
       time: fmtTime(new Date().toISOString(), lang === 'bn'),
       partyName, partyMobile: localeDigits(partyMobile, lang),
-      lines: items.filter(item => item.name.trim() && parseNum(item.qty) !== 0).map(reviewLine),
+      lines,
+      quantityTotals: invoiceQuantityTotals(lines, n),
       total: m(total), paid: m(totalPaid + selectedAdvance), due: m(invoiceDue - selectedAdvance),
       fullyPaid: invoiceDue - selectedAdvance <= 0.005,
       balanceSummary: { previousDue: m(prevDue), currentDue: m(totalDue) },
@@ -1002,18 +1008,20 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           : { kg: 'kg', small: 'Small bag', medium: 'Bag', large: 'Large bag', ton: 'ton' };
         const paymentTotals = invoicePaymentAmount(d.payments, d.paid, d.total);
         const previousDue = partySnapshot?.previousDue ?? balanceBefore ?? 0;
+        const lines = d.items.map(it => {
+          const columns = invoiceProductColumns(it, kgPerUnit(products.find(p => p.id === it.productId), 'medium'), n, mr);
+          const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
+          const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
+          return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
+        });
         const doc: InvData = {
           no: (d.invoiceNo ?? '').toString(),
           date: lang === 'bn' ? localeDigits(d.date, lang) : d.date,
           time: fmtTime(d.createdAt, lang === 'bn'),
           partyName: party?.name ?? (isSaleKind ? tx('ক্যাশ কাস্টমার', 'Cash customer') : tx('সরবরাহকারী', 'Vendor')),
           partyMobile: party?.mobile ?? '',
-          lines: d.items.map(it => {
-            const columns = invoiceProductColumns(it, kgPerUnit(products.find(p => p.id === it.productId), 'medium'), n, mr);
-            const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
-            const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
-            return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
-          }),
+          lines,
+          quantityTotals: invoiceQuantityTotals(lines, n),
           total: m(d.total),
           balanceSummary: { previousDue: m(previousDue), amount: m(d.total), currentDue: m(Math.round((previousDue + d.total - paymentTotals.paid) * 100) / 100) },
           paid: m(paymentTotals.paid),
@@ -1211,6 +1219,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       } else {
         const payload = {
           vendorId: effectivePartyId,
+          discount: numDiscount,
           lines: processedLines,
           paid: totalPaid,
           accountId: chosenAccountId,
@@ -2701,8 +2710,8 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
 
                   <InvoiceProductRow header cells={[tx('পণ্য', 'Product'), tx('বস্তা', 'Bags'), tx('কেজি', 'Kg'), tx('দর (প্রতি বস্তা)', 'Rate (per bag)'), tx('মোট', 'Total')]} />
 
-                  {items.filter(it => it.name.trim()).map(it => {
-                    const line = reviewLine(it);
+                  {reviewLines.map(line => {
+                    const it = line.item;
                     const returned = parseNum(it.qty) < 0;
                     const notes = [
                       returned && (isSale ? tx('বিক্রয় ফেরত', 'Sales return') : tx('ক্রয় ফেরত', 'Purchase return')),
@@ -2716,12 +2725,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                     </View>;
                   })}
 
-                  <View style={{ marginTop: 8, paddingTop: 10, borderTopWidth: 1.5, borderTopColor: '#E2E8F0', flexDirection: 'row', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 15, fontWeight: '700', color: '#334155' }}>{tx('মোট পণ্যের মূল্য:', 'Total product value:')}</Text>
-                    <Text style={{ fontSize: 17, fontWeight: '800', color: totalProductValue < 0 ? '#DC2626' : '#0F172A' }}>
-                      {totalProductValue < 0 ? '-' : ''}৳{toBnDigits(String(Math.abs(Math.round(totalProductValue))))}
-                    </Text>
-                  </View>
+                  <InvoiceProductRow header cells={[tx('মোট', 'Total'), reviewTotals.bags, reviewTotals.kg, '', m(totalProductValue)]} />
 
                   {!isSale && totalOtherCost > 0 ? (
                     <View style={{ marginTop: 4, flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}>
