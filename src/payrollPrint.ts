@@ -64,7 +64,7 @@ function openIframePrint(html: string): boolean {
   }
 }
 
-function openPreviewTab(html: string): boolean {
+export function openPreviewTab(html: string): boolean {
   if (typeof window === 'undefined') return false;
   const w = window.open('', '_blank');
   if (!w) return false;
@@ -79,7 +79,7 @@ function openPreviewTab(html: string): boolean {
   }
 }
 
-const VOUCHER_CSS = `
+export const VOUCHER_CSS = `
   @page { size: A4 portrait; margin: 14mm; }
   * { box-sizing: border-box; }
   body {

@@ -1279,7 +1279,12 @@ export function StockDashboard() {
                 </TouchableOpacity>
               </View>
               <View style={{ padding: 20, gap: 10 }}>
-                {viewProduct.code ? <Text style={{ fontSize: 14, color: '#334155' }}>Code: {viewProduct.code}</Text> : null}
+                <Text style={{ fontSize: 14, color: '#334155' }}>
+                  {label('পণ্যের নাম:', 'Product name:')} <Text style={{ fontWeight: '700' }}>{viewProduct.name}</Text>
+                </Text>
+                {viewProduct.code ? <Text style={{ fontSize: 14, color: '#334155' }}>
+                  {label('পণ্য কোড:', 'Product code:')} <Text style={{ fontWeight: '700' }}>{viewProduct.code}</Text>
+                </Text> : null}
                 {viewProduct.description ? <Text testID="product-details-description" style={{ fontSize: 14, color: '#334155' }}>{viewProduct.description}</Text> : null}
                 <Text style={{ fontSize: 14, color: '#334155' }}>
                   {label('বর্তমান মজুদ:', 'Current stock:')} <Text style={{ fontWeight: '700', color: viewProduct.qty < 0 ? '#DC2626' : '#334155' }}>{n(viewProduct.qty)} {label('কেজি', 'kg')}</Text>

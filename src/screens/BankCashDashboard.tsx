@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, Modal, ScrollView } from 'react-native';
 import { useApp, today } from '../store';
 import { api, MoneyMovementRow } from '../api';
 import { Screen, Card, Title, Btn, Row, Empty, useMoney, useDateStr, color } from '../ui';
-import { RGrid } from '../responsive';
+import { RGrid, useBreakpoint } from '../responsive';
 import { AppIcon, icons } from '../icons';
 import { AccountFormModal, MoneyTransferModal, MoneyEntry, DetailShell, DateField } from '../screens';
 import { AccountPage } from './AccountPage';
@@ -17,6 +17,7 @@ const accountFromUrl = () => typeof window !== 'undefined' ? new URLSearchParams
 export function BankCashDashboard() {
   const { moneyAccounts, refresh, lang, t } = useApp();
   const m = useMoney(), fd = useDateStr();
+  const { isMobile } = useBreakpoint();
   const label = (bn: string, en: string) => lang === 'bn' ? bn : en;
   const [add, setAdd] = useState(false), [detail, setDetail] = useState<string | null>(accountFromUrl);
   const openAccount = (id: string | null) => {
@@ -53,13 +54,20 @@ export function BankCashDashboard() {
     houseExpense: label('বাসার খরচ', 'House expense'),
     customerPayment: t('collect'), vendorPayment: t('pay'), expense: t('expense'), saleReturn: t('saleReturnLabel2'), purchaseReturn: t('purchaseReturnLabel'),
     transferIn: t('transferMoney'), transferOut: t('transferMoney'), openingAdjust: t('openingMoney'),
+    salaryAdvance: label('অগ্রিম বেতন', 'Salary advance'), employeeLoan: label('কর্মচারী লোন', 'Employee loan'),
+    payrollPayment: label('বেতন পরিশোধ', 'Salary payment'), landingAdvance: label('ল্যান্ডিং অগ্রিম', 'Landing advance'),
+    labourAdvance: label('শ্রমিক অগ্রিম', 'Labour advance'), labourPayment: label('শ্রমিক পেমেন্ট', 'Labour payment'),
   };
   const accountTypeName = (type: string) => ({ cash: label('নগদ', 'Cash'), bank: label('ব্যাংক', 'Bank') }[type] ?? type);
-  // One row per internal transfer; other movements each retain their own row.
-  const seen = new Set<string>();
+  // Each leg of a transfer is its own row: a withdrawal from one account and a deposit to the other.
   const recent = rows.filter(row => row.sourceType !== 'openingAdjust')
     .filter(row => row.moneyAccount ? row.moneyAccount.type === 'cash' || row.moneyAccount.type === 'bank' : row.method === 'cash' || row.method === 'bank')
-    .filter(row => { if (!row.transferId) return true; if (seen.has(row.transferId)) return false; seen.add(row.transferId); return true; }).slice(0, 12);
+    .slice(0, 15);
+  const typeOf = (row: MoneyMovementRow) => {
+    if (!row.transferId) return names[row.sourceType] ?? row.sourceType;
+    const other = rows.find(r => r.transferId === row.transferId && r.id !== row.id)?.moneyAccount?.name;
+    return `${t('transferMoney')}${other ? ` ${row.direction === 'out' ? '→' : '←'} ${other}` : ''}`;
+  };
   const buildBankLedgerReport = async (): Promise<{ doc: ReportDoc; csvRows: string[][] } | null> => {
     if (bankReportFrom && bankReportTo && bankReportFrom > bankReportTo) {
       showEntryError(lang, label('Start date must be on or before the end date.', 'শুরুর তারিখ শেষ তারিখের আগে বা সমান হতে হবে।'));
@@ -188,12 +196,49 @@ export function BankCashDashboard() {
     {!shown.length ? <Card><Empty /></Card> : null}
     <View style={{ marginTop: 24 }}><Card>
       <Title>{t('recentTx')}</Title>
-      {error ? <><Text style={{ color: color.red }}>{error}</Text><Btn kind="ghost" label={label('আবার চেষ্টা করুন', 'Retry')} onPress={() => setRetry(n => n + 1)} /></> : loading ? <Text>{t('wait')}</Text> : recent.length ? recent.map(row => {
-        const other = row.transferId ? rows.find(r => r.transferId === row.transferId && r.id !== row.id) : undefined;
-        const from = row.direction === 'out' ? row : other, to = row.direction === 'in' ? row : other;
-        const accountName = row.transferId ? `${from?.moneyAccount?.name ?? ''} → ${to?.moneyAccount?.name ?? ''}` : row.moneyAccount?.name ?? '';
-        return <TouchableOpacity key={row.id} onPress={() => setSelectedMovement(row)} accessibilityRole="button" accessibilityLabel={label(`লেনদেনের বিবরণ ${row.amount}`, `View transaction ${row.amount}`)} style={{ paddingVertical: 2 }}><Row left={`${row.transactionNo} · ${names[row.sourceType] ?? row.sourceType} · ${accountName}`} sub={fd(row.date)} right={`${row.transferId ? '' : row.direction === 'in' ? '+' : '−'}${m(row.amount)}`} neg={!row.transferId && row.direction === 'out'} /></TouchableOpacity>;
-      }) : <Empty />}
+      {error ? <><Text style={{ color: color.red }}>{error}</Text><Btn kind="ghost" label={label('আবার চেষ্টা করুন', 'Retry')} onPress={() => setRetry(n => n + 1)} /></> : loading ? <Text>{t('wait')}</Text> : recent.length ? (isMobile ? (
+        <View style={{ gap: 8, marginTop: 6 }}>
+          {recent.map(row => {
+            const isIn = row.direction === 'in';
+            return <TouchableOpacity key={row.id} onPress={() => setSelectedMovement(row)} accessibilityRole="button" accessibilityLabel={label(`লেনদেনের বিবরণ ${row.transactionNo}`, `View transaction ${row.transactionNo}`)} style={{ borderWidth: 1, borderColor: color.line, borderRadius: 12, padding: 12, backgroundColor: '#FFFFFF', gap: 6 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                <Text style={{ color: color.primary, fontWeight: '800', fontSize: 13 }}>{row.transactionNo}</Text>
+                <Text style={{ color: color.muted, fontSize: 12 }}>{fd(row.date)}</Text>
+              </View>
+              <Text style={{ color: color.text, fontSize: 14, fontWeight: '700' }}>{typeOf(row)}</Text>
+              <Text style={{ color: color.muted, fontSize: 12 }}>{row.moneyAccount?.name ?? ''}</Text>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8, borderTopWidth: 1, borderTopColor: '#F1F5F9', paddingTop: 6 }}>
+                <Text style={{ color: isIn ? '#047857' : color.red, fontWeight: '800' }}>{isIn ? `${label('জমা', 'Deposit')} +${m(row.amount)}` : `${label('উত্তোলন', 'Withdrawal')} −${m(row.amount)}`}</Text>
+              </View>
+            </TouchableOpacity>;
+          })}
+        </View>
+      ) : (
+        <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}>
+          <View style={{ flex: 1, minWidth: 640, marginTop: 6, borderWidth: 1, borderColor: color.line, borderRadius: 10, overflow: 'hidden' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#F1F5F9', paddingVertical: 10, paddingHorizontal: 12 }}>
+              <Text style={{ flex: 1.1, minWidth: 120, color: '#475569', fontSize: 12, fontWeight: '800' }}>{label('লেনদেন আইডি', 'Transaction ID')}</Text>
+              <Text style={{ flex: 0.9, minWidth: 95, color: '#475569', fontSize: 12, fontWeight: '800' }}>{label('তারিখ', 'Date')}</Text>
+              <Text style={{ flex: 2, minWidth: 190, color: '#475569', fontSize: 12, fontWeight: '800' }}>{label('লেনদেনের ধরন', 'Transaction type')}</Text>
+              <Text style={{ flex: 1, minWidth: 110, color: '#475569', fontSize: 12, fontWeight: '800', textAlign: 'right' }}>{label('জমা', 'Deposit')}</Text>
+              <Text style={{ flex: 1, minWidth: 110, color: '#475569', fontSize: 12, fontWeight: '800', textAlign: 'right' }}>{label('উত্তোলন', 'Withdrawal')}</Text>
+            </View>
+            {recent.map((row, index) => {
+              const isIn = row.direction === 'in';
+              return <TouchableOpacity key={row.id} onPress={() => setSelectedMovement(row)} accessibilityRole="button" accessibilityLabel={label(`লেনদেনের বিবরণ ${row.transactionNo}`, `View transaction ${row.transactionNo}`)} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 12, borderTopWidth: 1, borderTopColor: '#EEF2F7', backgroundColor: index % 2 ? '#FAFCFF' : '#FFFFFF' }}>
+                <Text numberOfLines={1} style={{ flex: 1.1, minWidth: 120, color: color.primary, fontSize: 13, fontWeight: '800' }}>{row.transactionNo}</Text>
+                <Text style={{ flex: 0.9, minWidth: 95, color: color.muted, fontSize: 13 }}>{fd(row.date)}</Text>
+                <View style={{ flex: 2, minWidth: 190, paddingRight: 8 }}>
+                  <Text numberOfLines={1} style={{ color: color.text, fontSize: 13, fontWeight: '700' }}>{typeOf(row)}</Text>
+                  <Text numberOfLines={1} style={{ color: color.muted, fontSize: 12, marginTop: 2 }}>{row.moneyAccount?.name ?? ''}</Text>
+                </View>
+                <Text style={{ flex: 1, minWidth: 110, color: '#047857', fontSize: 13, fontWeight: '800', textAlign: 'right' }}>{isIn ? m(row.amount) : '—'}</Text>
+                <Text style={{ flex: 1, minWidth: 110, color: color.red, fontSize: 13, fontWeight: '800', textAlign: 'right' }}>{isIn ? '—' : m(row.amount)}</Text>
+              </TouchableOpacity>;
+            })}
+          </View>
+        </ScrollView>
+      )) : <Empty />}
     </Card></View>
     {add ? <AccountFormModal onClose={() => setAdd(false)} /> : null}
     {transfer ? <MoneyTransferModal onClose={() => setTransfer(false)} /> : null}

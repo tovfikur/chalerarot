@@ -132,18 +132,18 @@ money.get('/balances', async (_req: Request, res: Response) => {
   res.json(await moneyBalances());
 });
 
-// GET /api/money/accounts/:id — one account + its ledger
-money.get('/accounts/:id', async (req: Request, res: Response) => {
+/** One account's ledger, newest first, each entry carrying the balance after it. */
+async function accountLedger(accountId: string, balances?: Awaited<ReturnType<typeof accountBalances>>) {
   const [list, rows] = await Promise.all([
-    accountBalances(),
+    balances ? Promise.resolve(balances) : accountBalances(),
     db.moneyMovement.findMany({
-      where: { moneyAccountId: req.params.id, active: true },
+      where: { moneyAccountId: accountId, active: true },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
       include: { transfer: { select: { transferNo: true, fromAccountId: true, toAccountId: true } } },
     }),
   ]);
-  const acc = list.find(a => a.id === req.params.id);
-  if (!acc) return res.status(404).json({ error: 'Money account not found' });
+  const acc = list.find(a => a.id === accountId);
+  if (!acc) return null;
   const chartAccount = await db.chartAccount.findUnique({ where: { moneyAccountId: acc.id } });
   const journalLines = chartAccount ? await db.journalLine.findMany({ where: { accountId: chartAccount.id, entry: { active: true, status: 'posted', sourceType: 'manual' } }, include: { entry: { select: { id: true, entryNo: true, date: true, memo: true, sourceType: true, sourceRef: true } } } }) : [];
   const merged = [
@@ -164,7 +164,14 @@ money.get('/accounts/:id', async (req: Request, res: Response) => {
     running = round2(running - signed);
     return entry;
   });
-  res.json({ account: acc, movements });
+  return { account: acc, movements };
+}
+
+// GET /api/money/accounts/:id — one account + its ledger
+money.get('/accounts/:id', async (req: Request, res: Response) => {
+  const ledger = await accountLedger(req.params.id);
+  if (!ledger) return res.status(404).json({ error: 'Money account not found' });
+  res.json(ledger);
 });
 
 // POST /api/money/accounts — create an account with its own opening balance

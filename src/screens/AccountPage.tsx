@@ -23,6 +23,13 @@ export function AccountPage({ id, onBack }: { id: string; onBack: () => void }) 
     return () => { current = false; };
   }, [id, moneyAccounts, retry]);
   useEffect(() => setPage(0), [query, from, to, kind, direction, data]);
+  // Labels only for showing a row's type; not offered as filter chips.
+  const extraNames: Record<string, string> = {
+    salaryAdvance: l('অগ্রিম বেতন', 'Salary advance'), employeeLoan: l('কর্মচারী লোন', 'Employee loan'),
+    payrollPayment: l('বেতন পরিশোধ', 'Salary payment'), landingAdvance: l('ল্যান্ডিং অগ্রিম', 'Landing advance'),
+    labourAdvance: l('শ্রমিক অগ্রিম', 'Labour advance'), labourPayment: l('শ্রমিক পেমেন্ট', 'Labour payment'),
+    houseExpense: l('বাসার খরচ', 'House expense'),
+  };
   const names: Record<string, string> = { deposit: l('জমা', 'Deposit'), withdrawal: l('উত্তোলন', 'Withdrawal'), sale: t('sale'), purchase: t('purchase'), customerPayment: t('collect'), vendorPayment: t('pay'), expense: t('expense'), saleReturn: t('saleReturnLabel2'), purchaseReturn: t('purchaseReturnLabel'), transferIn: l('ট্রান্সফার গ্রহণ', 'Transfer in'), transferOut: l('ট্রান্সফার প্রদান', 'Transfer out'), openingAdjust: t('openingMoney') };
   const otherName = (row: MoneyAccountMovement) => moneyAccounts.find(a => a.id === row.counterpartyAccountId)?.name ?? '';
   const start = toEnDigits(from), end = toEnDigits(to);
@@ -38,9 +45,10 @@ export function AccountPage({ id, onBack }: { id: string; onBack: () => void }) 
   const pages = Math.max(1, Math.ceil(filtered.length / 25));
   const visiblePage = Math.min(page, pages - 1);
   const columns: TableColumn<MoneyAccountMovement>[] = [
+    { key: 'transactionNo', label: l('লেনদেন আইডি', 'Transaction ID'), render: r => <Text style={{ fontWeight: '700', color: '#1D4ED8' }}>{r.transactionNo || '—'}</Text> },
     { key: 'date', label: l('তারিখ', 'Date'), render: r => <Text>{fd(r.date)}</Text> },
-    { key: 'type', label: l('লেনদেনের ধরন', 'Transaction'), flex: 1.3, render: r => <Text>{names[r.sourceType] ?? r.sourceType}</Text> },
-    { key: 'note', label: l('বিবরণ / রেফারেন্স', 'Details / Reference'), flex: 2, render: r => <Text>{[r.transactionNo, r.transferNo, otherName(r), r.note !== r.transferNo ? r.note : ''].filter(Boolean).join(' · ') || '—'}</Text> },
+    { key: 'type', label: l('লেনদেনের ধরন', 'Transaction'), flex: 1.3, render: r => <Text>{names[r.sourceType] ?? extraNames[r.sourceType] ?? r.sourceType}</Text> },
+    { key: 'note', label: l('বিবরণ / রেফারেন্স', 'Details / Reference'), flex: 2, render: r => <Text>{[r.transferNo, otherName(r), r.note !== r.transferNo ? r.note : ''].filter(Boolean).join(' · ') || '—'}</Text> },
     { key: 'in', label: l('জমা', 'Money in'), align: 'right', render: r => <Text style={{ color: '#15803D' }}>{r.direction === 'in' ? m(r.amount) : '—'}</Text> },
     { key: 'out', label: l('উত্তোলন', 'Money out'), align: 'right', render: r => <Text style={{ color: '#DC2626' }}>{r.direction === 'out' ? m(r.amount) : '—'}</Text> },
     { key: 'balance', label: l('স্থিতি', 'Balance'), align: 'right', render: r => <Text style={{ fontWeight: '600' }}>{m(r.balance)}</Text> },
@@ -73,7 +81,7 @@ export function AccountPage({ id, onBack }: { id: string; onBack: () => void }) 
         {invalid ? <Text accessibilityRole="alert" style={{ color: '#DC2626' }}>{l('সঠিক তারিখসীমা দিন', 'Enter a valid date range')}</Text> : null}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 20, marginVertical: 14 }}><Text>{l('মোট জমা', 'Filtered money in')}: {m(incoming)}</Text><Text>{l('মোট উত্তোলন', 'Filtered money out')}: {m(outgoing)}</Text><Text testID="account-result-count">{l('লেনদেন', 'Transactions')}: {filtered.length}</Text></View>
         <Text style={{ color: '#64748B', marginBottom: 8 }}>{l('লেনদেনের সারিতে চাপ দিন বিস্তারিত দেখতে', 'Select a transaction to view its details')}</Text>
-        <ScrollView horizontal><View testID="account-transactions" style={{ minWidth: 960, flex: 1 }}><ListTable columns={columns} rows={filtered.slice(visiblePage * 25, (visiblePage + 1) * 25)} rowKey={r => r.id} onRowPress={setSelectedMovement} /></View></ScrollView>
+        <ScrollView horizontal><View testID="account-transactions" style={{ minWidth: 1080, flex: 1 }}><ListTable columns={columns} rows={filtered.slice(visiblePage * 25, (visiblePage + 1) * 25)} rowKey={r => r.id} onRowPress={setSelectedMovement} /></View></ScrollView>
         {pages > 1 ? <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center', marginTop: 16 }}><Btn kind="ghost" label={l('আগের', 'Previous')} onPress={() => setPage(Math.max(0, visiblePage - 1))} /><Text>{visiblePage + 1} / {pages}</Text><Btn kind="ghost" label={l('পরের', 'Next')} onPress={() => setPage(Math.min(pages - 1, visiblePage + 1))} /></View> : null}
       </Card>
     </> : null}

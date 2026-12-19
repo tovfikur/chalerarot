@@ -28,6 +28,7 @@ import { parseNum, toEnDigits } from '../bn';
 import { SearchField } from '../search';
 import { downloadCSV } from '../stockReport';
 import { showEntryError } from '../entryDialog';
+import { previewExpenseVoucher } from '../expensePrint';
 import { DetailShell, DateField } from '../screens';
 
 type Cat = { id: string; name: string; kind: ExpenseCategoryKind; key?: string; custom?: boolean; customName?: string };
@@ -68,7 +69,7 @@ interface ExpenseDashboardProps {
 }
 
 export function ExpenseDashboard(_props: ExpenseDashboardProps) {
-  const { expenses, moneyAccounts, saveExpense, deleteExpense, lang } = useApp();
+  const { expenses, moneyAccounts, saveExpense, deleteExpense, lang, business } = useApp();
   const m = useMoney();
   const n = useNum();
   const fd = useDateStr();
@@ -357,19 +358,26 @@ export function ExpenseDashboard(_props: ExpenseDashboardProps) {
       setDeleteCategoryTarget(null);
     }
   };
+  // Which money account type paid the expense; undefined for non-cash rows (stock adjustments, unpaid landing cost).
+  const paidVia = useCallback((e: Expense): 'cash' | 'bank' | undefined => {
+    const type = moneyAccounts.find(a => a.id === e.accountId)?.type ?? e.method;
+    return type === 'cash' ? 'cash' : type === 'bank' ? 'bank' : undefined;
+  }, [moneyAccounts]);
   const columns = useMemo<TableColumn<Expense>[]>(() => {
     const cols: TableColumn<Expense>[] = [
+      {
+        key: 'voucherNo',
+        label: tx('লেনদেন আইডি', 'Transaction ID'),
+        flex: 1.1,
+        sort: r => r.voucherNo ?? '',
+        render: (r, size) => <Text numberOfLines={1} style={{ fontSize: size, color: color.primary, fontWeight: '700' }}>{r.voucherNo || '-'}</Text>,
+      },
       {
         key: 'date',
         label: tx('তারিখ', 'Date'),
         flex: 1,
         sort: r => r.date,
-        render: (r, size) => (
-          <View>
-            <Text style={{ fontSize: size, color: color.text, fontWeight: '600' }}>{fd(r.date)}</Text>
-            {r.voucherNo ? <Text style={{ fontSize: size - 2, color: color.muted }}>#{r.voucherNo}</Text> : null}
-          </View>
-        ),
+        render: (r, size) => <Text style={{ fontSize: size, color: color.text, fontWeight: '600' }}>{fd(r.date)}</Text>,
       },
       {
         key: 'category',
@@ -387,7 +395,12 @@ export function ExpenseDashboard(_props: ExpenseDashboardProps) {
         key: 'description',
         label: tx('বিবরণ', 'Description'),
         flex: 1.8,
-        render: (r, size) => <Text numberOfLines={2} style={{ fontSize: size, color: r.note ? color.text : color.muted }}>{r.note || '-'}</Text>,
+        render: (r, size) => (
+          <View>
+            <Text numberOfLines={2} style={{ fontSize: size, color: r.note ? color.text : color.muted }}>{r.note || '-'}</Text>
+            {!paidVia(r) ? <Text style={{ fontSize: size - 2, color: color.muted }}>{tx('নগদ/ব্যাংক লেনদেন নয়', 'No cash/bank payment')} · {r.amount < 0 ? '+' : '-'}{m(Math.abs(r.amount))}</Text> : null}
+          </View>
+        ),
       },
     ];
     if (!isMobile) {
@@ -400,24 +413,44 @@ export function ExpenseDashboard(_props: ExpenseDashboardProps) {
         ),
       });
     }
-    cols.push({
-      key: 'amount',
-      label: tx('পরিমাণ', 'Amount'),
+    const amountColumn = (kind: 'cash' | 'bank') => ({
+      key: `${kind}Amount`,
+      label: kind === 'cash' ? tx('ক্যাশ পরিমাণ', 'Cash amount') : tx('ব্যাংক পরিমাণ', 'Bank amount'),
       flex: 1,
+      align: 'right' as const,
+      sort: (r: Expense) => (paidVia(r) === kind ? r.amount : 0),
+      render: (r: Expense, size: number) => paidVia(r) === kind
+        ? <Text style={{ fontSize: size, color: r.amount < 0 ? color.green : color.red, fontWeight: '700', textAlign: 'right' }}>{r.amount < 0 ? '+' : '-'}{m(Math.abs(r.amount))}</Text>
+        : <Text style={{ fontSize: size, color: color.muted, textAlign: 'right' }}>—</Text>,
+    });
+    cols.push(amountColumn('cash'), amountColumn('bank'));
+    cols.push({
+      key: 'preview',
+      label: tx('প্রিভিউ', 'Preview'),
+      flex: 0.6,
       align: 'right',
-      sort: r => r.amount,
-      render: (r, size) => (
-        <Text style={{ fontSize: size, color: r.amount < 0 ? color.green : color.red, fontWeight: '700', textAlign: 'right' }}>{r.amount < 0 ? '+' : '-'}{m(Math.abs(r.amount))}</Text>
+      render: r => (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={tx(`${r.voucherNo ?? ''} ভাউচার প্রিভিউ`, `Preview voucher ${r.voucherNo ?? ''}`)}
+          onPress={() => {
+            const opened = previewExpenseVoucher({ expense: r, category: catLabel(r), accountName: r.accountName || accountName(r.accountId) || '', paidVia: paidVia(r) }, business, m, lang);
+            if (!opened) showEntryError(lang, tx('প্রিভিউ খোলা যায়নি। ব্রাউজারের পপ-আপ অনুমতি দিন।', 'Could not open the preview. Allow pop-ups for this site.'));
+          }}
+          style={{ alignSelf: 'flex-end', width: 36, height: 36, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE' }}
+        >
+          <AppIcon name={icons.eye} size={18} iconColor="#1D4ED8" />
+        </TouchableOpacity>
       ),
     });
     return cols;
-  }, [accountName, catLabel, fd, isMobile, m, tx]);
+  }, [accountName, catLabel, fd, isMobile, m, tx, paidVia, business, lang]);
 
   const exportFilteredExpenses = () => {
     const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
     const csv = [
-      [tx('তারিখ', 'Date'), tx('খাত', 'Category'), tx('হিসাবের ধরন', 'Treatment'), tx('অ্যাকাউন্ট', 'Account'), tx('বিবরণ', 'Description'), tx('পরিমাণ', 'Amount')].map(cell).join(','),
-      ...filtered.map(e => [e.date, catLabel(e), e.capitalized ? tx('মজুদের মূল্যে যোগ', 'Capitalized into inventory') : tx('পরিচালন খরচ', 'Operating expense'), accountName(e.accountId), e.note ?? '', e.amount].map(cell).join(',')),
+      [tx('লেনদেন আইডি', 'Transaction ID'), tx('তারিখ', 'Date'), tx('খাত', 'Category'), tx('হিসাবের ধরন', 'Treatment'), tx('অ্যাকাউন্ট', 'Account'), tx('বিবরণ', 'Description'), tx('ক্যাশ পরিমাণ', 'Cash amount'), tx('ব্যাংক পরিমাণ', 'Bank amount'), tx('অন্যান্য (নগদ নয়)', 'Other (non-cash)')].map(cell).join(','),
+      ...filtered.map(e => [e.voucherNo ?? '', e.date, catLabel(e), e.capitalized ? tx('মজুদের মূল্যে যোগ', 'Capitalized into inventory') : tx('পরিচালন খরচ', 'Operating expense'), accountName(e.accountId), e.note ?? '', paidVia(e) === 'cash' ? e.amount : '', paidVia(e) === 'bank' ? e.amount : '', paidVia(e) ? '' : e.amount].map(cell).join(',')),
     ].join('\r\n');
     downloadCSV(`expense_report_${today()}.xlsx`, csv);
   };
