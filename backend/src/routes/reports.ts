@@ -543,6 +543,24 @@ async function deriveJournalRows(from: string, to: string) {
     } else if (m.sourceType === 'deposit') { add(m.date, ref, cashAccount, 'External deposit', m.amount, 0); add(m.date, ref, 'Owner equity', 'External deposit / other income', 0, m.amount); }
     else if (m.sourceType === 'withdrawal') { add(m.date, ref, 'Owner drawings / other expense', 'External withdrawal', m.amount, 0); add(m.date, ref, cashAccount, 'External withdrawal', 0, m.amount); }
   }
+  // Settlement discounts move no money: they write off receivable/payable
+  // against a discount account (contra revenue for customers, income for suppliers).
+  const [customerDiscounts, vendorDiscounts] = await Promise.all([
+    db.customerPayment.findMany({ where: { active: true, isDiscount: true, date: { gte: from, lte: to } }, select: { id: true, paymentNo: true, amount: true, date: true } }),
+    db.vendorPayment.findMany({ where: { active: true, isDiscount: true, date: { gte: from, lte: to } }, select: { id: true, paymentNo: true, amount: true, date: true } }),
+  ]);
+  for (const d of customerDiscounts) {
+    const applied = advancePostings.customerPaymentApplied.get(d.id) ?? d.amount;
+    add(d.date, d.paymentNo, 'Sales discounts', 'Discount allowed to customer', d.amount, 0);
+    if (applied > 0) add(d.date, d.paymentNo, 'Accounts receivable', 'Discount allowed to customer', 0, applied);
+    if (d.amount - applied > 0) add(d.date, d.paymentNo, 'Customer credits', 'Discount allowed to customer', 0, d.amount - applied);
+  }
+  for (const d of vendorDiscounts) {
+    const applied = advancePostings.vendorPaymentApplied.get(d.id) ?? d.amount;
+    if (applied > 0) add(d.date, d.paymentNo, 'Accounts payable', 'Discount received from supplier', applied, 0);
+    if (d.amount - applied > 0) add(d.date, d.paymentNo, 'Supplier advances', 'Discount received from supplier', d.amount - applied, 0);
+    add(d.date, d.paymentNo, 'Purchase discounts', 'Discount received from supplier', 0, d.amount);
+  }
   for (const pr of paidPayrolls) {
     if (!pr.paymentDate) continue;
     const ref = pr.paymentVoucherNo ?? pr.payrollNumber;
@@ -725,7 +743,7 @@ reports.get('/general-ledger', async (req: Request, res: Response) => {
 reports.get('/dashboard', async (_req: Request, res: Response) => {
   const td = todayStr();
   const [cPays, customers, vendors] = await Promise.all([
-    db.customerPayment.findMany({ where: { returnId: null, active: true } }),
+    db.customerPayment.findMany({ where: { returnId: null, active: true, isDiscount: false } }),
     db.customer.findMany({ where: { deletedAt: null } }),
     db.vendor.findMany({ where: { deletedAt: null } }),
   ]);

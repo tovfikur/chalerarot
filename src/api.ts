@@ -78,11 +78,11 @@ export type TxnItem = {
   includeInLandingBags?: boolean;
   productId?: string; productName: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCost?: number; transportCost?: number; unitCost?: number;
 };
-export type InvoicePayment = { id: string; paymentNo?: string; transactionNo?: string; description?: string; descriptionCode?: 'transport' | 'advance' | 'invoice'; accountId?: string | null; accountName?: string; amount: number; date?: string; note?: string; advance?: boolean; transportPayment?: boolean; transportContra?: boolean; contraPurchaseInvoiceNo?: string; contraSaleInvoiceNo?: string; contraCustomerName?: string };
+export type InvoicePayment = { id: string; paymentNo?: string; transactionNo?: string; description?: string; descriptionCode?: 'transport' | 'advance' | 'invoice' | 'discount'; accountId?: string | null; accountName?: string; amount: number; date?: string; note?: string; advance?: boolean; discount?: boolean; transportPayment?: boolean; transportContra?: boolean; contraPurchaseInvoiceNo?: string; contraSaleInvoiceNo?: string; contraCustomerName?: string };
 /** Payment account recorded on the ledger row when the document was saved. */
 export type TxnPayment = { accountName: string | null; method: string; amount: number; date: string } | null;
 export type SaleDetail = {
-  id: string; invoiceNo?: string; date: string; createdAt: string; discount: number;
+  id: string; invoiceNo?: string; date: string; createdAt: string; discount: number; paymentNote?: string | null;
   total: number; paid: number; due: number; status?: SettlementStatus; nextDate?: string;
   customer: { id?: string; name: string; mobile: string } | null; items: TxnItem[];
   payment?: TxnPayment; payments?: InvoicePayment[]; returns?: { id: string; returnNo?: string; date: string; amount: number }[];
@@ -173,7 +173,7 @@ export type PeriodFinance = {
   openingStockValue: number; openingStockCarryIn: number; openingStockAdded: number;
   purchase: number; purchaseReturn: number; netPurchase: number; capitalizedLandedCost: number;
   closingStockValue: number; damagedStockValue: number;
-  cogs: number; grossProfit: number; expense: number; otherIncomeExpense: number; netProfit: number;
+  cogs: number; grossProfit: number; expense: number; otherIncomeExpense: number; salesDiscount?: number; purchaseDiscount?: number; netProfit: number;
 };
 
 export type CashFlowStatement = {
@@ -222,10 +222,10 @@ export const api = {
     products: import('./store').Product[];
     customers: import('./store').Party[];
     vendors: import('./store').Party[];
-    sales: { id: string; customerId?: string; date: string; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
+    sales: { id: string; customerId?: string; date: string; discount?: number | null; transportPaid?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
     purchases: { id: string; vendorId: string; date: string; createdAt?: string; discount?: number | null; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] }[];
-    customerPayments: { id: string; paymentNo: string; transactionNo?: string; customerId: string; amount: number; date: string; note?: string; method?: string; returnId?: string; returnNo?: string; createdAt?: string; saleId?: string; accountId?: string; accountName?: string }[];
-    vendorPayments: { id: string; paymentNo: string; transactionNo?: string; vendorId: string; amount: number; date: string; note?: string; returnId?: string; returnNo?: string; createdAt?: string; purchaseId?: string; method?: string; accountId?: string; accountName?: string }[];
+    customerPayments: { id: string; paymentNo: string; transactionNo?: string; customerId: string; amount: number; date: string; note?: string; method?: string; returnId?: string; returnNo?: string; createdAt?: string; saleId?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
+    vendorPayments: { id: string; paymentNo: string; transactionNo?: string; vendorId: string; amount: number; date: string; note?: string; returnId?: string; returnNo?: string; createdAt?: string; purchaseId?: string; method?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
     movements: { id: string; productId: string; productName: string; type: string; qty: number; bags: number; unitCost: number; bagUnitPrice: number; amount: number; date: string; transactionNo?: string; note?: string }[];
     expenses: Expense[];
     returns: ReturnSummary[];
@@ -262,7 +262,7 @@ export const api = {
   saleDetail: (id: string) => req<SaleDetail>(`/sales/${id}`),
   purchaseDetail: (id: string) => req<PurchaseDetail>(`/purchases/${id}`),
   customerPayment: (b: object) => req<IdRes>('/customer-payments', { method: 'POST', body: JSON.stringify(b) }),
-  partyPaymentSplit: (b: { kind: 'c' | 'v'; partyId: string; payments: { accountId: string; amount: number }[]; date: string; note?: string }) => req<{ payments: { id: string; paymentNo: string; amount: number; accountId: string }[] }>('/party-payments/split', { method: 'POST', body: JSON.stringify(b) }),
+  partyPaymentSplit: (b: { kind: 'c' | 'v'; partyId: string; payments: { accountId: string; amount: number }[]; discount?: number; date: string; note?: string }) => req<{ payments: { id: string; paymentNo: string; amount: number; accountId: string }[]; discount?: { id: string; paymentNo: string; amount: number } | null }>('/party-payments/split', { method: 'POST', body: JSON.stringify(b) }),
   vendorPayment: (b: object) => req<IdRes>('/vendor-payments', { method: 'POST', body: JSON.stringify(b) }),
 
   expenses: () => req<Expense[]>('/expenses'),

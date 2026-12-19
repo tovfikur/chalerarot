@@ -1419,7 +1419,7 @@ export function Parties({ kind, focus, onFocusDone, onReturn, onEditTransaction 
       runningBalance = Math.round((runningBalance + effect) * 100) / 100;
       runningBalanceByTx.set(transaction.id, { previousDue, balance: runningBalance });
     }
-    const lbl = (k: string) => (k === 'payment' ? t('payment') : k === 'sreturn' ? t('saleReturn') : k === 'preturn' ? t('purchaseReturn') : isC ? t('sale') : t('purchase'));
+    const lbl = (k: string) => (k === 'payment' ? t('payment') : k === 'discount' ? (lang === 'bn' ? 'ডিসকাউন্ট' : 'Discount') : k === 'sreturn' ? t('saleReturn') : k === 'preturn' ? t('purchaseReturn') : isC ? t('sale') : t('purchase'));
     // Reverse the exact chronological sequence so every transaction (and same-day invoice + payments)
     // appears strictly in descending order (newest on top -> oldest at bottom) with seamless running balances.
     const descendingTxs = [...chronologicalTxs].reverse();
@@ -1427,7 +1427,7 @@ export function Parties({ kind, focus, onFocusDone, onReturn, onEditTransaction 
       if (txFrom && x.date < txFrom) return false;
       if (txTo && x.date > txTo) return false;
       if (txKind === 'invoice' && x.kind !== 'sale' && x.kind !== 'purchase') return false;
-      if (txKind === 'payment' && x.kind !== 'payment') return false;
+      if (txKind === 'payment' && x.kind !== 'payment' && x.kind !== 'discount') return false;
       if (txKind === 'return' && x.kind !== 'sreturn' && x.kind !== 'preturn') return false;
       const paymentCode = x.kind === 'payment' ? `${isC ? 'REC' : 'PAY'}-${refNo(x.id)}` : '';
       const q = txSearch.trim().toLowerCase();
@@ -1499,30 +1499,32 @@ export function Parties({ kind, focus, onFocusDone, onReturn, onEditTransaction 
               {[[lang === 'bn' ? 'তারিখ' : 'Date', 0.75], [lang === 'bn' ? 'ধরন' : 'Type', 0.65], [lang === 'bn' ? 'ইনভয়েস / পেমেন্ট কোড' : 'Invoice / payment code', 1.15], [lang === 'bn' ? 'বিবরণ' : 'Details', 1.35], [lang === 'bn' ? 'আগের বাকি' : 'Previous Due', 0.95], [lang === 'bn' ? 'পরিমাণ' : 'Amount', 0.8], [lang === 'bn' ? 'ব্যালেন্স' : 'Balance', 0.95], [lang === 'bn' ? 'কাজ' : 'Action', 0.65]].map(([h, weight]) => <Text key={String(h)} numberOfLines={1} style={{ flex: Number(weight), minWidth: 0, color: '#475569', fontSize: 11, fontWeight: '900', paddingHorizontal: 4 }}>{String(h)}</Text>)}
             </View>
             {matchingTxs.length ? matchingTxs.map(x => {
+              const isDiscount = x.kind === 'discount';
               const isPayment = x.kind === 'payment';
               const isReturn = x.kind === 'sreturn' || x.kind === 'preturn';
-              const ref = isPayment ? x.ref ?? `${isC ? 'REC' : 'PAY'}-${refNo(x.id)}` : x.ref ?? `${isC ? 'INV' : 'PUR'}-${refNo(x.id)}`;
-              const open = () => isPayment ? null : isReturn && x.returnId ? setRetId(x.returnId) : setInv({ kind: isC ? 'sale' : 'purchase', id: x.id });
+              const ref = isPayment || isDiscount ? x.ref ?? `${isC ? 'REC' : 'PAY'}-${refNo(x.id)}` : x.ref ?? `${isC ? 'INV' : 'PUR'}-${refNo(x.id)}`;
+              const open = () => isPayment || isDiscount ? null : isReturn && x.returnId ? setRetId(x.returnId) : setInv({ kind: isC ? 'sale' : 'purchase', id: x.id });
               return <View key={x.id} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0', backgroundColor: '#FFFFFF' }}>
                 <Text numberOfLines={1} style={{ flex: 0.75, minWidth: 0, color: '#334155', fontSize: 12, paddingHorizontal: 4 }}>{fd(x.date)}</Text>
-                <Text numberOfLines={1} style={{ flex: 0.65, minWidth: 0, color: isPayment ? '#047857' : isReturn ? '#B45309' : '#1D4ED8', fontSize: 12, fontWeight: '800', paddingHorizontal: 4 }}>{lbl(x.kind)}</Text>
+                <Text numberOfLines={1} style={{ flex: 0.65, minWidth: 0, color: isPayment ? '#047857' : isDiscount ? '#7C3AED' : isReturn ? '#B45309' : '#1D4ED8', fontSize: 12, fontWeight: '800', paddingHorizontal: 4 }}>{lbl(x.kind)}</Text>
                 <Text numberOfLines={1} style={{ flex: 1.15, minWidth: 0, color: '#0F172A', fontSize: 12, fontWeight: '700', paddingHorizontal: 4 }}>{ref}</Text>
                 <Text numberOfLines={2} style={{ flex: 1.35, minWidth: 0, color: '#64748B', fontSize: 11, paddingHorizontal: 4 }}>{[x.account, x.method, x.note].filter(Boolean).join(' · ') || (isPayment ? 'Party payment' : 'Invoice transaction')}</Text>
                 <Text numberOfLines={1} style={{ flex: 0.95, minWidth: 0, color: '#64748B', fontSize: 12, paddingHorizontal: 4 }}>{m(runningBalanceByTx.get(x.id)?.previousDue ?? 0)}</Text>
                 <Text numberOfLines={1} style={{ flex: 0.8, minWidth: 0, color: isPayment ? '#047857' : '#0F172A', fontSize: 12, fontWeight: '800', paddingHorizontal: 4 }}>{m(x.amount)}</Text>
                 <Text numberOfLines={1} style={{ flex: 0.95, minWidth: 0, color: (runningBalanceByTx.get(x.id)?.balance ?? 0) > 0 ? '#B91C1C' : '#047857', fontSize: 12, fontWeight: '800', paddingHorizontal: 4 }}>{m(runningBalanceByTx.get(x.id)?.balance ?? 0)}</Text>
                 <View style={{ flex: 0.65, minWidth: 0, paddingHorizontal: 3 }}>
-                  {!isPayment ? <TouchableOpacity onPress={open} accessibilityRole="button" style={{ minHeight: 40, borderRadius: 8, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#1D4ED8', fontSize: 12, fontWeight: '800' }}>View</Text></TouchableOpacity> : <TouchableOpacity onPress={() => openPaymentReceipt(x)} accessibilityRole="button" accessibilityLabel="Receipt" style={{ minHeight: 40, borderRadius: 8, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#1D4ED8', fontSize: 12, fontWeight: '800' }}>Receipt</Text></TouchableOpacity>}
+                  {isDiscount ? <Text style={{ color: '#94A3B8', textAlign: 'center' }}>—</Text> : !isPayment ? <TouchableOpacity onPress={open} accessibilityRole="button" style={{ minHeight: 40, borderRadius: 8, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#1D4ED8', fontSize: 12, fontWeight: '800' }}>View</Text></TouchableOpacity> : <TouchableOpacity onPress={() => openPaymentReceipt(x)} accessibilityRole="button" accessibilityLabel="Receipt" style={{ minHeight: 40, borderRadius: 8, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#1D4ED8', fontSize: 12, fontWeight: '800' }}>Receipt</Text></TouchableOpacity>}
                 </View>
               </View>;
             }) : <Text style={{ padding: 18, color: '#64748B', textAlign: 'center' }}>No transactions match these filters.</Text>}
           </View> : <View style={{ gap: 8 }}>
             {matchingTxs.length ? matchingTxs.map(x => {
+              const isDiscount = x.kind === 'discount';
               const isPayment = x.kind === 'payment';
               const isReturn = x.kind === 'sreturn' || x.kind === 'preturn';
-              const ref = isPayment ? x.ref ?? `${isC ? 'REC' : 'PAY'}-${refNo(x.id)}` : x.ref ?? `${isC ? 'INV' : 'PUR'}-${refNo(x.id)}`;
-              const open = () => isPayment ? null : isReturn && x.returnId ? setRetId(x.returnId) : setInv({ kind: isC ? 'sale' : 'purchase', id: x.id });
-              return <View key={x.id} style={{ padding: 12, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, backgroundColor: '#FFFFFF' }}><TouchableOpacity onPress={open} disabled={isPayment} activeOpacity={0.75}>
+              const ref = isPayment || isDiscount ? x.ref ?? `${isC ? 'REC' : 'PAY'}-${refNo(x.id)}` : x.ref ?? `${isC ? 'INV' : 'PUR'}-${refNo(x.id)}`;
+              const open = () => isPayment || isDiscount ? null : isReturn && x.returnId ? setRetId(x.returnId) : setInv({ kind: isC ? 'sale' : 'purchase', id: x.id });
+              return <View key={x.id} style={{ padding: 12, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, backgroundColor: '#FFFFFF' }}><TouchableOpacity onPress={open} disabled={isPayment || isDiscount} activeOpacity={0.75}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}><Text style={{ color: '#334155', fontSize: 12 }}>{fd(x.date)} · {lbl(x.kind)}</Text><Text style={{ color: isPayment ? '#047857' : '#0F172A', fontSize: 14, fontWeight: '900' }}>{m(x.amount)}</Text></View>
                 <Text style={{ color: '#0F172A', fontSize: 13, fontWeight: '800', marginTop: 5 }}>{ref}</Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 8 }}>
@@ -1691,7 +1693,9 @@ type CollectionReceiptData = {
   note?: string;
   previousDue: number;
   currentDue: number;
-  payments: { paymentNo: string; transactionNo?: string; amount: number; accountName: string }[];
+  payments: { paymentNo: string; transactionNo?: string; amount: number; accountName: string; accountType?: string }[];
+  /** Settlement discount given (customer) or received (supplier) in the same entry. */
+  discount?: number;
 };
 
 function partyPaymentReceiptDoc({ payment, party, isCustomer, lang, shop, amount, dateLabel, balance }: {
@@ -1727,7 +1731,7 @@ function partyPaymentReceiptDoc({ payment, party, isCustomer, lang, shop, amount
   };
 }
 
-function PartyPaymentReceiptPreview({ doc, onClose }: { doc: ReportDoc; onClose: () => void }) {
+function PartyPaymentReceiptPreview({ doc, onClose, footer }: { doc: ReportDoc; onClose: () => void; footer?: React.ReactNode }) {
   const { lang } = useApp();
   const row = doc.sections[0]?.rows[0];
   const amount = doc.total?.value ?? row?.right ?? '';
@@ -1760,10 +1764,10 @@ function PartyPaymentReceiptPreview({ doc, onClose }: { doc: ReportDoc; onClose:
           <Text style={{ textAlign: 'center', color: color.text, fontSize: 15, marginTop: 16 }}>{lang === 'bn' ? 'ধন্যবাদ' : 'Thank you'}</Text>
           <Text style={{ textAlign: 'right', color: color.muted, fontSize: 11, marginTop: 16 }}>{doc.printedAt}</Text>
         </ScrollView>
-        <View style={{ flexDirection: 'row', gap: 10, padding: 14, borderTopWidth: 1, borderTopColor: color.line }}>
+        {footer ?? <View style={{ flexDirection: 'row', gap: 10, padding: 14, borderTopWidth: 1, borderTopColor: color.line }}>
           <View style={{ flex: 1 }}><Btn kind="ghost" icon={icons.download} label={lang === 'bn' ? 'রসিদ ডাউনলোড' : 'Download receipt'} onPress={download} /></View>
           <View style={{ flex: 1 }}><Btn icon={icons.print} label={lang === 'bn' ? 'প্রিন্ট / PDF' : 'Print / Save PDF'} onPress={print} /></View>
-        </View>
+        </View>}
       </View>
     </View>
   </Modal>;
@@ -1791,6 +1795,8 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
   const [bankAccountId, setBankAccountId] = useState(bankAccounts[0]?.id ?? '');
   const [cashAmount, setCashAmount] = useState('');
   const [bankAmount, setBankAmount] = useState('');
+  const [discountAmount, setDiscountAmount] = useState('');
+  const [draftPreview, setDraftPreview] = useState<ReportDoc | null>(null);
   const [note, setNote] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1802,7 +1808,7 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
     const snapshot = partyBalanceSnapshot(isC ? cTx : vTx, txParty.id, payment.id, txParty.opening);
     setReceiptPreviewDoc(partyPaymentReceiptDoc({ payment, party: txParty, isCustomer: isC, lang, shop: business.name, amount: m(payment.amount), dateLabel: fd, balance: { previousDue: m(snapshot?.previousDue ?? 0), currentDue: m(snapshot?.currentDue ?? 0) } }));
   };
-  const codeRef = useRef<TextInput>(null), cashRef = useRef<TextInput>(null), bankRef = useRef<TextInput>(null), noteRef = useRef<TextInput>(null);
+  const codeRef = useRef<TextInput>(null), cashRef = useRef<TextInput>(null), bankRef = useRef<TextInput>(null), discountRef = useRef<TextInput>(null), noteRef = useRef<TextInput>(null);
   const party = parties.find(p => p.id === partyId);
   const reportPayments = (isC ? cTx : vTx).filter(x => x.kind === 'payment'
     && (!reportFrom || x.date >= reportFrom)
@@ -1884,38 +1890,50 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
   const exportPaymentReportExcel = () => {
     downloadReportXLSX(paymentReportDoc, `${isC ? 'collection' : 'payment'}_report_${today()}.xlsx`);
   };
-  const printPartyPaymentReceipt = (receipt: CollectionReceiptData) => {
+  const collectionReceiptDoc = (receipt: CollectionReceiptData, draft = false): ReportDoc => {
+    const bn = lang === 'bn';
+    // "ক্যাশ পরিশোধ" / "ব্যাংক আদায়" etc., by account type rather than the account's own (often English) name.
+    const methodLabel = (type: string | undefined, fallback: string) => {
+      const method = type === 'cash' ? (bn ? 'ক্যাশ' : 'Cash') : type === 'bank' ? (bn ? 'ব্যাংক' : 'Bank') : '';
+      if (!method) return fallback || (bn ? 'পরিমাণ' : 'Amount');
+      return `${method} ${bn ? (isC ? 'আদায়' : 'পরিশোধ') : (isC ? 'received' : 'paid')}`;
+    };
+    const collected = receipt.payments.reduce((sum, payment) => sum + payment.amount, 0);
+    const discount = receipt.discount ?? 0;
     const rows: ReportRow[] = receipt.payments.map(payment => ({
-      label: lang === 'bn' ? (isC ? 'আদায়ের পরিমাণ' : 'পরিশোধের পরিমাণ') : (isC ? 'Collection amount' : 'Payment amount'),
-      sub: [payment.paymentNo ? `${lang === 'bn' ? 'রসিদ নং' : 'Receipt no.'}: ${payment.paymentNo}` : '', payment.transactionNo ? `${lang === 'bn' ? 'লেনদেন আইডি' : 'Transaction ID'}: ${payment.transactionNo}` : '', payment.accountName].filter(Boolean).join(' · '),
+      label: bn ? (isC ? 'আদায়ের পরিমাণ' : 'পরিশোধের পরিমাণ') : (isC ? 'Collection amount' : 'Payment amount'),
+      sub: [payment.paymentNo ? `${bn ? 'রসিদ নং' : 'Receipt no.'}: ${payment.paymentNo}` : '', payment.transactionNo ? `${bn ? 'লেনদেন আইডি' : 'Transaction ID'}: ${payment.transactionNo}` : '', payment.accountName].filter(Boolean).join(' · '),
       right: m(payment.amount),
     }));
-    const doc: ReportDoc = {
+    if (discount > 0) rows.push({ label: bn ? 'ডিসকাউন্ট' : 'Discount', sub: bn ? 'বাকি থেকে বাদ (টাকা লেনদেন নয়)' : 'Written off the balance (no money moved)', right: m(discount) });
+    return {
       language: lang,
       shop: business.name,
-      title: lang === 'bn' ? (isC ? 'গ্রাহক আদায় রসিদ' : 'সরবরাহকারী পেমেন্ট রসিদ') : (isC ? 'Customer Collection Receipt' : 'Supplier Payment Receipt'),
-      period: `${lang === 'bn' ? 'তারিখ' : 'Date'}: ${fd(receipt.date)}`,
+      title: (bn ? (isC ? 'গ্রাহক আদায় রসিদ' : 'সরবরাহকারী পেমেন্ট রসিদ') : (isC ? 'Customer Collection Receipt' : 'Supplier Payment Receipt')) + (draft ? (bn ? ' (খসড়া)' : ' (Draft)') : ''),
+      period: `${bn ? 'তারিখ' : 'Date'}: ${fd(receipt.date)}`,
       meta: [
-        { label: lang === 'bn' ? (isC ? 'গ্রাহকের নাম' : 'সরবরাহকারীর নাম') : (isC ? 'Customer name' : 'Supplier name'), value: receipt.partyName },
-        ...(receipt.partyCode ? [{ label: lang === 'bn' ? (isC ? 'গ্রাহক কোড' : 'সরবরাহকারী কোড') : (isC ? 'Customer code' : 'Supplier code'), value: receipt.partyCode }] : []),
+        { label: bn ? (isC ? 'গ্রাহকের নাম' : 'সরবরাহকারীর নাম') : (isC ? 'Customer name' : 'Supplier name'), value: receipt.partyName },
+        ...(receipt.partyCode ? [{ label: bn ? (isC ? 'গ্রাহক কোড' : 'সরবরাহকারী কোড') : (isC ? 'Customer code' : 'Supplier code'), value: receipt.partyCode }] : []),
+        { label: bn ? 'আগের বাকি' : 'Previous due', value: m(receipt.previousDue) },
+        ...receipt.payments.map(payment => ({ label: methodLabel(payment.accountType, payment.accountName), value: m(payment.amount) })),
+        ...(discount > 0 ? [{ label: bn ? 'ডিসকাউন্ট' : 'Discount', value: m(discount) }] : []),
+        { label: bn ? (isC ? 'বর্তমান বাকি' : 'বর্তমান পাওনা') : (isC ? 'Current due' : 'Current payable'), value: m(receipt.currentDue) },
       ],
-      sections: [{ title: lang === 'bn' ? 'পেমেন্টের বিবরণ' : 'Payment details', rows }],
-      total: { label: lang === 'bn' ? (isC ? 'মোট আদায়' : 'মোট পরিশোধ') : (isC ? 'Total collected' : 'Total paid'), value: m(receipt.payments.reduce((sum, payment) => sum + payment.amount, 0)) },
-      note: receipt.note ? `${lang === 'bn' ? 'বিবরণ' : 'Description'}: ${receipt.note}` : undefined,
+      sections: [{ title: bn ? 'পেমেন্টের বিবরণ' : 'Payment details', rows }],
+      total: { label: bn ? (isC ? 'মোট আদায়' : 'মোট পরিশোধ') : (isC ? 'Total collected' : 'Total paid'), value: m(collected) },
+      note: [draft ? (bn ? 'এটি খসড়া প্রিভিউ — এখনো সংরক্ষণ করা হয়নি।' : 'Draft preview — not saved yet.') : '', receipt.note ? `${bn ? 'বিবরণ' : 'Description'}: ${receipt.note}` : ''].filter(Boolean).join(' ') || undefined,
       printedAt: printedAtStamp(lang),
-      printLabel: lang === 'bn' ? 'রসিদ প্রিন্ট করুন' : 'Print receipt',
+      printLabel: bn ? 'রসিদ প্রিন্ট করুন' : 'Print receipt',
     };
-    if (!printReport({ ...doc, meta: [...(doc.meta ?? []),
-      { label: lang === 'bn' ? 'আগের বাকি' : 'Previous due', value: m(receipt.previousDue) },
-      { label: lang === 'bn' ? 'পরিমাণ' : 'Amount', value: m(receipt.payments.reduce((sum, payment) => sum + payment.amount, 0)) },
-      { label: lang === 'bn' ? (isC ? 'বর্তমান বাকি' : 'বর্তমান পাওনা') : (isC ? 'Current due' : 'Current payable'), value: m(receipt.currentDue) },
-    ] })) showEntryError(lang, lang === 'bn' ? 'রসিদ প্রিন্ট করা যায়নি।' : 'Could not print receipt.');
+  };
+  const printPartyPaymentReceipt = (receipt: CollectionReceiptData) => {
+    if (!printReport(collectionReceiptDoc(receipt))) showEntryError(lang, lang === 'bn' ? 'রসিদ প্রিন্ট করা যায়নি।' : 'Could not print receipt.');
   };
   const receiptForPayment = (payment: Tx): CollectionReceiptData | null => {
     const txParty = parties.find(p => p.id === payment.partyId);
     if (!txParty) return null;
     const snapshot = partyBalanceSnapshot(isC ? cTx : vTx, txParty.id, payment.id, txParty.opening);
-    return { partyName: txParty.name, partyCode: txParty.code, date: payment.date, note: payment.note, previousDue: snapshot?.previousDue ?? 0, currentDue: snapshot?.currentDue ?? 0, payments: [{ paymentNo: payment.ref ?? '', transactionNo: payment.transactionNo, amount: payment.amount, accountName: payment.account ?? '' }] };
+    return { partyName: txParty.name, partyCode: txParty.code, date: payment.date, note: payment.note, previousDue: snapshot?.previousDue ?? 0, currentDue: snapshot?.currentDue ?? 0, payments: [{ paymentNo: payment.ref ?? '', transactionNo: payment.transactionNo, amount: payment.amount, accountName: payment.account ?? '', accountType: payment.method }] };
   };
   const matches = codeQuery.trim() ? parties.filter(p => {
     const q = codeQuery.trim().toLocaleLowerCase();
@@ -1937,43 +1955,83 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
     if (!cashAccounts.some(a => a.id === cashAccountId)) setCashAccountId(cashAccounts[0]?.id ?? '');
     if (!bankAccounts.some(a => a.id === bankAccountId)) setBankAccountId(bankAccounts[0]?.id ?? '');
   }, [moneyAccounts]);
-  const submit = async (printReceipt = false) => {
-    if (busy) return;
-    const cash = parseNum(cashAmount), bank = parseNum(bankAmount);
-    if (!party) { showEntryError(lang, lang === 'bn' ? 'কাস্টমার বা সাপ্লায়ার নির্বাচন করুন।' : `Select a ${isC ? 'customer' : 'supplier'}.`); codeRef.current?.focus(); return; }
-    if (!(cash > 0 || bank > 0)) { showEntryError(lang, lang === 'bn' ? 'ক্যাশ বা ব্যাংকের পরিমাণ লিখুন।' : 'Enter a cash amount, a bank amount, or both.'); cashRef.current?.focus(); return; }
-    if (cash > 0 && !cashAccountId) { showEntryError(lang, lang === 'bn' ? 'সক্রিয় ক্যাশ অ্যাকাউন্ট নেই। অ্যাকাউন্ট যোগ বা সক্রিয় করুন।' : 'No active cash account. Add or activate a cash account.'); return; }
-    if (bank > 0 && !bankAccountId) { showEntryError(lang, lang === 'bn' ? 'সক্রিয় ব্যাংক অ্যাকাউন্ট নেই। অ্যাকাউন্ট যোগ বা সক্রিয় করুন।' : 'No active bank account. Add or activate a bank account.'); return; }
+  // Live figures for the entry being typed: due before, money in, discount, due after.
+  const entryCash = parseNum(cashAmount), entryBank = parseNum(bankAmount), entryDiscount = parseNum(discountAmount);
+  const entryPreviousDue = party ? bal(kind, party.id).balance : 0;
+  const entryCurrentDue = Math.round((entryPreviousDue - entryCash - entryBank - entryDiscount) * 100) / 100;
+  const maxDiscount = Math.max(0, Math.round((entryPreviousDue - entryCash - entryBank) * 100) / 100);
+  /** Same checks for Save and Preview; returns the cleaned entry or null after showing the error. */
+  const validateEntry = () => {
+    const cash = entryCash, bank = entryBank, discount = entryDiscount;
+    if (!party) { showEntryError(lang, lang === 'bn' ? 'কাস্টমার বা সাপ্লায়ার নির্বাচন করুন।' : `Select a ${isC ? 'customer' : 'supplier'}.`); codeRef.current?.focus(); return null; }
+    if (cash < 0 || bank < 0 || discount < 0) { showEntryError(lang, lang === 'bn' ? 'পরিমাণ ঋণাত্মক হতে পারে না।' : 'Amounts cannot be negative.'); return null; }
+    if (!(cash > 0 || bank > 0 || discount > 0)) { showEntryError(lang, lang === 'bn' ? 'ক্যাশ, ব্যাংক বা ডিসকাউন্টের পরিমাণ লিখুন।' : 'Enter a cash, bank or discount amount.'); cashRef.current?.focus(); return null; }
+    if (discount > maxDiscount + 0.001) {
+      showEntryError(lang, lang === 'bn'
+        ? `ডিসকাউন্ট সর্বোচ্চ ${m(maxDiscount)} হতে পারে (আদায়ের পর বাকি পরিমাণ)।`
+        : `Discount can be at most ${m(maxDiscount)} (the balance left after this payment).`);
+      discountRef.current?.focus(); return null;
+    }
+    if (cash > 0 && !cashAccountId) { showEntryError(lang, lang === 'bn' ? 'সক্রিয় ক্যাশ অ্যাকাউন্ট নেই। অ্যাকাউন্ট যোগ বা সক্রিয় করুন।' : 'No active cash account. Add or activate a cash account.'); return null; }
+    if (bank > 0 && !bankAccountId) { showEntryError(lang, lang === 'bn' ? 'সক্রিয় ব্যাংক অ্যাকাউন্ট নেই। অ্যাকাউন্ট যোগ বা সক্রিয় করুন।' : 'No active bank account. Add or activate a bank account.'); return null; }
     const payments = [
       ...(cash > 0 ? [{ accountId: cashAccountId, amount: cash }] : []),
       ...(bank > 0 ? [{ accountId: bankAccountId, amount: bank }] : []),
     ];
-    setBusy(true); setMessage('');
+    return { party, payments, discount };
+  };
+  const accountName = (id: string) => moneyAccounts.find(account => account.id === id)?.name ?? '';
+  const accountType = (id: string) => moneyAccounts.find(account => account.id === id)?.type;
+  const preview = () => {
+    const entry = validateEntry();
+    if (!entry) return;
+    setDraftPreview(collectionReceiptDoc({
+      partyName: entry.party.name,
+      partyCode: entry.party.code,
+      date,
+      note: note.trim() || undefined,
+      previousDue: entryPreviousDue,
+      currentDue: entryCurrentDue,
+      discount: entry.discount,
+      payments: entry.payments.map(payment => ({ paymentNo: '', amount: payment.amount, accountName: accountName(payment.accountId), accountType: accountType(payment.accountId) })),
+    }, true));
+  };
+  const submit = async (printReceipt = false) => {
+    if (busy) return;
+    const entry = validateEntry();
+    if (!entry) return;
+    const { party, payments, discount } = entry;
+    setBusy(true); setMessage(''); setDraftPreview(null);
     try {
       const previousDue = bal(kind, party.id).balance;
-      const result = await partyPaymentSplit({ kind, partyId: party.id, payments, date, note: note.trim() || undefined });
-      const refs = result.payments.map(p => p.paymentNo).join(' / ');
+      const result = await partyPaymentSplit({ kind, partyId: party.id, payments, discount: discount > 0 ? discount : undefined, date, note: note.trim() || undefined });
+      const refs = [...result.payments.map(p => p.paymentNo), ...(result.discount ? [`${result.discount.paymentNo} (${lang === 'bn' ? 'ডিসকাউন্ট' : 'discount'})`] : [])].join(' / ');
+      const savedDiscount = result.discount?.amount ?? 0;
       if (printReceipt) printPartyPaymentReceipt({
         partyName: party.name,
         partyCode: party.code,
         date,
         note: note.trim() || undefined,
         previousDue,
-        currentDue: Math.round((previousDue - result.payments.reduce((sum, payment) => sum + payment.amount, 0)) * 100) / 100,
+        currentDue: Math.round((previousDue - result.payments.reduce((sum, payment) => sum + payment.amount, 0) - savedDiscount) * 100) / 100,
+        discount: savedDiscount,
         payments: result.payments.map(payment => ({
           paymentNo: payment.paymentNo,
           amount: payment.amount,
-          accountName: moneyAccounts.find(account => account.id === payment.accountId)?.name ?? '',
+          accountName: accountName(payment.accountId),
+          accountType: accountType(payment.accountId),
         })),
       });
-      setCashAmount(''); setBankAmount(''); setNote(''); setCodeQuery(''); setPartyId(undefined);
+      setCashAmount(''); setBankAmount(''); setDiscountAmount(''); setNote(''); setCodeQuery(''); setPartyId(undefined);
       setMessage(lang === 'bn' ? `সংরক্ষিত: ${refs} · পরের এন্ট্রির জন্য কোড লিখুন` : `Saved ${refs}. Enter the next code.`);
       requestAnimationFrame(() => codeRef.current?.focus());
     } catch (e) {
       const err = e as { code?: string; message?: string };
       setMessage(err.code === 'PAYMENT_FUNDS'
         ? (lang === 'bn' ? 'নির্বাচিত অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।' : 'Insufficient balance in the selected account.')
-        : (err.message || (lang === 'bn' ? 'পেমেন্ট সংরক্ষণ করা যায়নি।' : 'Could not save payment.')));
+        : err.code === 'DISCOUNT_EXCEEDS_DUE'
+        ? (lang === 'bn' ? 'ডিসকাউন্ট বাকি পরিমাণের চেয়ে বেশি। পরিমাণ ঠিক করুন।' : 'Discount is more than the remaining balance. Please adjust it.')
+        : (err.message || (lang === 'bn' ? 'পেমেন্ট সংরক্ষণ করা যায়নি।' : 'Could not save payment.')));
     } finally { setBusy(false); }
   };
   const accountPicker = (type: 'cash' | 'bank', accountId: string, onPick: (id: string) => void) => {
@@ -2058,7 +2116,7 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
       <SectionHead icon={isC ? icons.collect : icons.pay}>{t(isC ? 'receivePayment' : 'payPayment')}</SectionHead>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <View style={{ flex: 1 }}>{!dateLocked ? <DateField label={t('date')} value={date} onChange={setDate} allowPast required /> : <><RequiredLabel text={t('date')} required /><Text style={{ minHeight: 48, paddingTop: 12, color: color.text, fontSize: 16 }}>{fd(date)}</Text></>}</View>
-        <TouchableOpacity onPress={() => { if (dateLocked && (party || codeQuery || cashAmount || bankAmount || note)) { setMessage(lang === 'bn' ? 'চলমান এন্ট্রি বাতিল করে তারিখ আনলক করুন।' : 'Clear the current entry before unlocking the date.'); return; } setDateLocked(v => !v); setMessage(''); if (!dateLocked) requestAnimationFrame(() => codeRef.current?.focus()); }} accessibilityRole="button" style={{ marginTop: 18, minHeight: 44, paddingHorizontal: 14, borderRadius: 10, justifyContent: 'center', backgroundColor: dateLocked ? '#DCFCE7' : '#EFF6FF', borderWidth: 1, borderColor: dateLocked ? '#86EFAC' : '#BFDBFE' }}>
+        <TouchableOpacity onPress={() => { if (dateLocked && (party || codeQuery || cashAmount || bankAmount || discountAmount || note)) { setMessage(lang === 'bn' ? 'চলমান এন্ট্রি বাতিল করে তারিখ আনলক করুন।' : 'Clear the current entry before unlocking the date.'); return; } setDateLocked(v => !v); setMessage(''); if (!dateLocked) requestAnimationFrame(() => codeRef.current?.focus()); }} accessibilityRole="button" style={{ marginTop: 18, minHeight: 44, paddingHorizontal: 14, borderRadius: 10, justifyContent: 'center', backgroundColor: dateLocked ? '#DCFCE7' : '#EFF6FF', borderWidth: 1, borderColor: dateLocked ? '#86EFAC' : '#BFDBFE' }}>
           <Text style={{ color: dateLocked ? '#166534' : '#1D4ED8', fontWeight: '800' }}>{dateLocked ? (lang === 'bn' ? 'তারিখ লকড · আনলক' : 'Date locked · Unlock') : (lang === 'bn' ? 'তারিখ লক করুন' : 'Lock date')}</Text>
         </TouchableOpacity>
       </View>
@@ -2076,17 +2134,39 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
         {accountPicker('cash', cashAccountId, setCashAccountId)}
         <View style={{ height: 10 }} />
         <Muted>{lang === 'bn' ? 'ব্যাংকের পরিমাণ' : 'Bank amount'}</Muted>
-        <TextInput ref={bankRef} value={bankAmount} onChangeText={setBankAmount} keyboardType="decimal-pad" returnKeyType="next" onSubmitEditing={() => noteRef.current?.focus()} editable={!!party && !busy} placeholder="0" style={fieldStyle} />
+        <TextInput ref={bankRef} value={bankAmount} onChangeText={setBankAmount} keyboardType="decimal-pad" returnKeyType="next" onSubmitEditing={() => discountRef.current?.focus()} editable={!!party && !busy} placeholder="0" style={fieldStyle} />
         {accountPicker('bank', bankAccountId, setBankAccountId)}
+        <View style={{ height: 10 }} />
+        <Muted>{lang === 'bn' ? (isC ? 'ডিসকাউন্ট (ঐচ্ছিক)' : 'প্রাপ্ত ডিসকাউন্ট (ঐচ্ছিক)') : (isC ? 'Discount (optional)' : 'Discount received (optional)')}</Muted>
+        <TextInput ref={discountRef} value={discountAmount} onChangeText={setDiscountAmount} keyboardType="decimal-pad" returnKeyType="next" onSubmitEditing={() => noteRef.current?.focus()} editable={!!party && !busy} placeholder="0" style={[fieldStyle, entryDiscount > maxDiscount + 0.001 ? { borderColor: color.red } : null]} />
+        <Text style={{ color: entryDiscount > maxDiscount + 0.001 ? color.red : color.muted, fontSize: 12, marginTop: 4 }}>
+          {lang === 'bn'
+            ? `${isC ? 'গ্রাহকের' : 'সরবরাহকারীর'} বাকি থেকে কমবে, ক্যাশ/ব্যাংকে টাকা যোগ বা বিয়োগ হবে না।${party ? ` সর্বোচ্চ ${m(maxDiscount)}` : ''}`
+            : `Reduces the ${isC ? 'customer' : 'supplier'} balance; no cash or bank money moves.${party ? ` Max ${m(maxDiscount)}` : ''}`}
+        </Text>
+        {party && (entryCash > 0 || entryBank > 0 || entryDiscount > 0) ? (
+          <View style={{ marginTop: 10, padding: 12, borderRadius: 12, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: color.line, gap: 4 }}>
+            {[
+              [isC ? t('currentDue') : t('currentPayable'), m(entryPreviousDue), color.text],
+              ...(entryCash + entryBank > 0 ? [[lang === 'bn' ? (isC ? '(−) আদায়' : '(−) পরিশোধ') : (isC ? '(−) Collected' : '(−) Paid'), m(entryCash + entryBank), '#047857']] : []),
+              ...(entryDiscount > 0 ? [[lang === 'bn' ? '(−) ডিসকাউন্ট' : '(−) Discount', m(entryDiscount), '#7C3AED']] : []),
+            ].map(([label, value, tint]) => <View key={label} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10 }}><Text style={{ color: color.muted, fontSize: 13 }}>{label}</Text><Text style={{ color: tint, fontSize: 13, fontWeight: '700' }}>{value}</Text></View>)}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10, borderTopWidth: 1, borderTopColor: color.line, paddingTop: 6, marginTop: 2 }}>
+              <Text style={{ color: color.text, fontSize: 14, fontWeight: '800' }}>{lang === 'bn' ? (isC ? 'নতুন বাকি' : 'নতুন পাওনা') : (isC ? 'New due' : 'New payable')}</Text>
+              <Text style={{ color: entryCurrentDue > 0 ? color.red : '#047857', fontSize: 15, fontWeight: '900' }}>{m(entryCurrentDue)}</Text>
+            </View>
+          </View>
+        ) : null}
         <View style={{ height: 10 }} />
         <Muted>{t('note')}</Muted>
         <TextInput ref={noteRef} value={note} onChangeText={setNote} returnKeyType="done" onSubmitEditing={() => { void submit(false); }} editable={!!party && !busy} placeholder={lang === 'bn' ? 'ঐচ্ছিক বিবরণ' : 'Optional note'} style={fieldStyle} />
       </View>
       {message ? <Text accessibilityRole="alert" style={{ color: message.startsWith('Saved') || message.startsWith('সংরক্ষিত') ? '#15803D' : color.red, marginTop: 10 }}>{message}</Text> : null}
-      <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
-        <View style={{ flex: 1 }}><Btn kind="ghost" label={t('cancel')} onPress={done} /></View>
-        <View style={{ flex: 1 }}><Btn icon={isC ? icons.collect : icons.pay} label={busy ? t('wait') : lang === 'bn' ? 'সংরক্ষণ' : 'Record'} onPress={() => { void submit(false); }} /></View>
-        <View style={{ flex: 1.25 }}><Btn icon={icons.print} label={busy ? t('wait') : lang === 'bn' ? 'সংরক্ষণ ও প্রিন্ট' : 'Record & Print'} onPress={() => { void submit(true); }} /></View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 14 }}>
+        <View style={{ flexGrow: 1, flexBasis: 140 }}><Btn kind="ghost" label={t('cancel')} onPress={done} /></View>
+        <View style={{ flexGrow: 1, flexBasis: 140 }}><Btn kind="ghost" icon={icons.report} label={lang === 'bn' ? 'প্রিভিউ' : 'Preview'} onPress={preview} /></View>
+        <View style={{ flexGrow: 1, flexBasis: 140 }}><Btn icon={isC ? icons.collect : icons.pay} label={busy ? t('wait') : lang === 'bn' ? 'সংরক্ষণ' : 'Record'} onPress={() => { void submit(false); }} /></View>
+        <View style={{ flexGrow: 1.25, flexBasis: 170 }}><Btn icon={icons.print} label={busy ? t('wait') : lang === 'bn' ? 'সংরক্ষণ ও প্রিন্ট' : 'Record & Print'} onPress={() => { void submit(true); }} /></View>
       </View>
     </Card>
     <Card>
@@ -2118,6 +2198,13 @@ export function Money({ kind, done }: { kind: 'c' | 'v'; done: () => void }) {
       </ScrollView> : <Empty />}
     </Card>
     {receiptPreviewDoc ? <PartyPaymentReceiptPreview doc={receiptPreviewDoc} onClose={() => setReceiptPreviewDoc(null)} /> : null}
+    {draftPreview ? <PartyPaymentReceiptPreview doc={draftPreview} onClose={() => setDraftPreview(null)} footer={
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, padding: 14, borderTopWidth: 1, borderTopColor: color.line }}>
+        <View style={{ flexGrow: 1, flexBasis: 120 }}><Btn kind="ghost" label={lang === 'bn' ? 'এডিট করুন' : 'Edit'} onPress={() => setDraftPreview(null)} /></View>
+        <View style={{ flexGrow: 1, flexBasis: 120 }}><Btn icon={isC ? icons.collect : icons.pay} label={busy ? t('wait') : lang === 'bn' ? 'সংরক্ষণ' : 'Record'} onPress={() => { void submit(false); }} /></View>
+        <View style={{ flexGrow: 1, flexBasis: 150 }}><Btn icon={icons.print} label={busy ? t('wait') : lang === 'bn' ? 'সংরক্ষণ ও প্রিন্ট' : 'Record & Print'} onPress={() => { void submit(true); }} /></View>
+      </View>
+    } /> : null}
   </Screen>;
 }
 

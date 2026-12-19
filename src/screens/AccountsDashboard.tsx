@@ -1162,8 +1162,11 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
         label('Total', 'মোট'),
         label('Cash Paid', 'ক্যাশ পরিশোধিত'),
         label('Bank Paid', 'ব্যাংক পরিশোধিত'),
+        label('Discount', 'ডিসকাউন্ট'),
+        label('Other expenses', 'অন্যান্য খরচ'),
         label('Due', 'বাকি'),
         label('Status', 'অবস্থা'),
+        label('Note', 'নোট'),
       ];
       const salesRows = (records: SaleRec[]): ReportRow[] => records.flatMap(row => {
         const party = customers.find(customer => customer.id === row.customerId);
@@ -1193,8 +1196,12 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
               m(lineTotal),
               index === 0 ? m(cashPaid) : '',
               index === 0 ? m(bankPaid) : '',
+              // Invoice discount, and transport the customer paid directly against this invoice.
+              index === 0 && row.discount ? mr(row.discount) : '',
+              index === 0 && row.transportPaid ? mr(row.transportPaid) : '',
               index === 0 ? m(row.due) : '',
               index === 0 ? row.status === 'paid' ? label('Paid', 'পরিশোধিত') : row.status === 'partial' ? label('Partial', 'আংশিক') : label('Due', 'বাকি') : '',
+              index === 0 ? row.paymentNote ?? '' : '',
             ],
           };
         });
@@ -1300,8 +1307,8 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
             ...entries.map(({ transaction, previousDue, currentDue }) => {
               const movement = transaction.kind === 'sale' || transaction.kind === 'purchase' ? transaction.amount : -transaction.amount;
               const description = customerKind
-                ? transaction.kind === 'sale' ? label('Sales invoice', 'বিক্রয় ইনভয়েস') : transaction.kind === 'sreturn' ? label('Sales return', 'বিক্রয় ফেরত') : label('Collection', 'গ্রাহক আদায়')
-                : transaction.kind === 'purchase' ? label('Purchase invoice', 'ক্রয় ইনভয়েস') : transaction.kind === 'preturn' ? label('Purchase return', 'ক্রয় ফেরত') : label('Supplier payment', 'সরবরাহকারী পেমেন্ট');
+                ? transaction.kind === 'discount' ? label('Discount allowed', 'প্রদত্ত ডিসকাউন্ট') : transaction.kind === 'sale' ? label('Sales invoice', 'বিক্রয় ইনভয়েস') : transaction.kind === 'sreturn' ? label('Sales return', 'বিক্রয় ফেরত') : label('Collection', 'গ্রাহক আদায়')
+                : transaction.kind === 'discount' ? label('Discount received', 'প্রাপ্ত ডিসকাউন্ট') : transaction.kind === 'purchase' ? label('Purchase invoice', 'ক্রয় ইনভয়েস') : transaction.kind === 'preturn' ? label('Purchase return', 'ক্রয় ফেরত') : label('Supplier payment', 'সরবরাহকারী পেমেন্ট');
               const txId = transaction.ref ?? transaction.transactionNo ?? transaction.id;
               const details = [transaction.account, transaction.note].filter(Boolean).join(' · ');
               return {
@@ -1335,7 +1342,7 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
           });
         } else if (type === 'sales') {
           const records = sales.filter(row => inRange(row.date) && (!reportCustomerId || row.customerId === reportCustomerId) && productMatches(row.items));
-          sections.push({ title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en, columns: salesColumns, rightAlignColumns: [9, 10, 11, 12, 13, 14], rows: salesRows(records) });
+          sections.push({ title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en, columns: salesColumns, rightAlignColumns: [8, 9, 10, 11, 12, 13, 14, 15, 16], rows: salesRows(records) });
         } else if (type === 'purchases') {
           const records = purchases.filter(row => inRange(row.date) && (!reportSupplierId || row.vendorId === reportSupplierId) && productMatches(row.items));
           sections.push({ title: lang === 'bn' ? ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.bn : ACCOUNT_REPORT_TYPES.find(item => item.id === type)!.en, columns: purchaseColumns, rightAlignColumns: [8, 9, 10, 11, 12, 13, 14, 15, 16], rows: purchaseRows(records) });

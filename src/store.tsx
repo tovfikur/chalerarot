@@ -8,12 +8,12 @@ export type Product = { id: string; code?: string; name: string; description?: s
 export const UOMS = ['kg', 'বস্তা', 'ton', 'pcs'];
 export const uomLabel = (uom: string | undefined, kgLabel: string) => (!uom || uom === 'kg' ? kgLabel : uom);
 export type Party = { id: string; name: string; mobile: string; address?: string; opening: number; next?: string; code?: string };
-export type Tx = { id: string; partyId: string; kind: 'sale' | 'purchase' | 'payment' | 'sreturn' | 'preturn'; amount: number; date: string; note?: string; ref?: string; transactionNo?: string; method?: string; returnId?: string; returnId2?: never; createdAt?: string; saleId?: string; purchaseId?: string; account?: string };
+export type Tx = { id: string; partyId: string; kind: 'sale' | 'purchase' | 'payment' | 'sreturn' | 'preturn' | 'discount'; amount: number; date: string; note?: string; ref?: string; transactionNo?: string; method?: string; returnId?: string; returnId2?: never; createdAt?: string; saleId?: string; purchaseId?: string; account?: string };
 export type Line = { productId: string; qty: number; rate: number };
 export type SaleLineIn = { includeInLandingBags?: boolean; productId: string; unit: string; enteredQty: number; rate: number; unitCost?: number };
 export type PurchaseLineIn = { productId: string; unit: string; enteredQty: number; rate: number; otherCost?: number; otherCostPerBag?: number; unitCost?: number };
 export type StockTx = { id: string; productId: string; productName?: string; type: 'OPENING' | 'PURCHASE' | 'SALE' | 'ADJUSTMENT' | string; qty: number; bags: number; unitCost: number; bagUnitPrice: number; amount: number; date: string; transactionNo?: string; note?: string };
-export type SaleRec = { id: string; date: string; profit: number; total: number; customerId?: string; invoiceNo?: string; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; cogs: number; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] };
+export type SaleRec = { id: string; date: string; discount?: number | null; transportPaid?: number; paymentNote?: string | null; profit: number; total: number; customerId?: string; invoiceNo?: string; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; cogs: number; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] };
 /** Completed purchase, straight from the bootstrap payload (no extra request). */
 export type PurchaseRec = { id: string; vendorId: string; date: string; discount?: number | null; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] };
 
@@ -36,7 +36,7 @@ export interface Service {
   sale(a: { customerId?: string; lines: SaleLineIn[]; discount: number; paid: number; transportPaid?: number; transportPaymentNote?: string; transportContraPurchaseNo?: string; accountId?: string; payments?: { accountId: string; amount: number }[]; next?: string; date?: string; memoNo?: string }): Promise<{ id: string; invoiceNo?: string; total: number }>;
   purchase(a: { discount?: number; paymentNote?: string; vendorId: string; lines: PurchaseLineIn[]; paid: number; accountId?: string; payments?: { accountId: string; amount: number }[]; next?: string; date?: string; memoNo?: string }): Promise<{ id: string; invoiceNo?: string; total: number }>;
   money(kind: 'c' | 'v', a: { partyId: string; amount: number; accountId: string; date: string; note?: string; next?: string }): Promise<void>;
-  partyPaymentSplit(a: { kind: 'c' | 'v'; partyId: string; payments: { accountId: string; amount: number }[]; date: string; note?: string }): Promise<{ payments: { id: string; paymentNo: string; amount: number; accountId: string }[] }>;
+  partyPaymentSplit(a: { kind: 'c' | 'v'; partyId: string; payments: { accountId: string; amount: number }[]; discount?: number; date: string; note?: string }): Promise<{ payments: { id: string; paymentNo: string; amount: number; accountId: string }[]; discount?: { id: string; paymentNo: string; amount: number } | null }>;
   saveExpense(e: { id?: string; category: string; customName?: string; amount: number; accountId?: string; date: string; note?: string; capitalized?: boolean; landingType?: 'transport' | 'stockInLabour' | 'stockOutLabour' }): Promise<void>;
   deleteExpense(id: string): Promise<void>;
   saveReturn(a: { kind: 'sale' | 'purchase'; saleId?: string; purchaseId?: string; lines: object[]; settlement: 'credit' | 'refund'; accountId?: string; date?: string; note?: string }): Promise<{ id: string; returnNo?: string; totalAmount: number }>;
@@ -110,18 +110,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...b.sales.map(s => ({ id: s.id, partyId: s.customerId ?? 'cash', kind: 'sale' as const, amount: s.total, date: s.date, createdAt: s.createdAt, ref: s.invoiceNo })),
       ...b.customerPayments.map(p => p.returnId
         ? ({ id: p.id, partyId: p.customerId, kind: 'sreturn' as const, amount: p.amount, date: p.date, note: p.note, createdAt: p.createdAt, ref: p.returnNo, returnId: p.returnId })
+        : p.isDiscount
+        ? ({ id: p.id, partyId: p.customerId, kind: 'discount' as const, amount: p.amount, date: p.date, ref: p.paymentNo, note: p.note, createdAt: p.createdAt })
         : ({ id: p.id, partyId: p.customerId, kind: 'payment' as const, amount: p.amount, date: p.date, ref: p.paymentNo, transactionNo: p.transactionNo, note: p.note, method: p.method as MoneyMethod | undefined, account: p.accountName, createdAt: p.createdAt, saleId: p.saleId })),
     ];
     const vtx: Tx[] = [
       ...b.purchases.map(p => ({ id: p.id, partyId: p.vendorId, kind: 'purchase' as const, amount: p.total, date: p.date, createdAt: p.createdAt, ref: p.invoiceNo })),
       ...b.vendorPayments.map(p => p.returnId
         ? ({ id: p.id, partyId: p.vendorId, kind: 'preturn' as const, amount: p.amount, date: p.date, note: p.note, createdAt: p.createdAt, ref: p.returnNo, returnId: p.returnId })
+        : p.isDiscount
+        ? ({ id: p.id, partyId: p.vendorId, kind: 'discount' as const, amount: p.amount, date: p.date, ref: p.paymentNo, note: p.note, createdAt: p.createdAt })
         : ({ id: p.id, partyId: p.vendorId, kind: 'payment' as const, amount: p.amount, date: p.date, ref: p.paymentNo, transactionNo: p.transactionNo, note: p.note, method: p.method as MoneyMethod | undefined, account: p.accountName, createdAt: p.createdAt, purchaseId: p.purchaseId })),
     ];
     setCTx(ctx);
     setVTx(vtx);
     setStockTx(b.movements.map(mv => ({ id: mv.id, productId: mv.productId, productName: mv.productName, type: mv.type as StockTx['type'], qty: mv.qty, bags: mv.bags, unitCost: mv.unitCost, bagUnitPrice: mv.bagUnitPrice, amount: mv.amount, date: mv.date, transactionNo: mv.transactionNo, note: mv.note })));
-    setSales(b.sales.map(s => ({ id: s.id, date: s.date, total: s.total, profit: s.profit, cogs: s.cogs ?? 0, customerId: s.customerId, invoiceNo: s.invoiceNo, paid: s.paid, cashPaid: s.cashPaid, bankPaid: s.bankPaid, due: s.due, status: s.status ?? (s.due > 0 ? 'due' : 'paid'), createdAt: s.createdAt, items: s.items ?? [] })));
+    setSales(b.sales.map(s => ({ discount: s.discount, transportPaid: s.transportPaid, paymentNote: s.paymentNote, id: s.id, date: s.date, total: s.total, profit: s.profit, cogs: s.cogs ?? 0, customerId: s.customerId, invoiceNo: s.invoiceNo, paid: s.paid, cashPaid: s.cashPaid, bankPaid: s.bankPaid, due: s.due, status: s.status ?? (s.due > 0 ? 'due' : 'paid'), createdAt: s.createdAt, items: s.items ?? [] })));
     // Purchases were already fetched by /bootstrap; keep the saved fields so the
     // Purchase module can list its own records without another request.
     setPurchases(b.purchases.map(p => ({ discount: p.discount, paymentNote: p.paymentNote, id: p.id, vendorId: p.vendorId, date: p.date, total: p.total, paid: p.paid, cashPaid: p.cashPaid, bankPaid: p.bankPaid, due: p.due, status: p.status ?? (p.due > 0 ? 'due' : 'paid'), invoiceNo: p.invoiceNo, items: p.items ?? [] })));
@@ -252,7 +256,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const party = (k === 'c' ? customers : vendors).find(p => p.id === id);
     const tx = (k === 'c' ? cTx : vTx).filter(x => x.partyId === id);
     const total = tx.filter(x => x.kind === 'sale' || x.kind === 'purchase').reduce((s, x) => s + x.amount, 0);
-    const paid = tx.filter(x => x.kind === 'payment' || x.kind === 'sreturn' || x.kind === 'preturn').reduce((s, x) => s + x.amount, 0);
+    const paid = tx.filter(x => x.kind === 'payment' || x.kind === 'sreturn' || x.kind === 'preturn' || x.kind === 'discount').reduce((s, x) => s + x.amount, 0);
     return { balance: (party?.opening ?? 0) + total - paid, total, paid };
   };
   /**

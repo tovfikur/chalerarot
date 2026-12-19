@@ -1,7 +1,7 @@
 export type PartyBalanceTransaction = {
   id: string;
   partyId: string;
-  kind: 'sale' | 'purchase' | 'payment' | 'sreturn' | 'preturn';
+  kind: 'sale' | 'purchase' | 'payment' | 'sreturn' | 'preturn' | 'discount';
   amount: number;
   date: string;
   createdAt?: string;

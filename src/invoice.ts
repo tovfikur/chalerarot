@@ -69,7 +69,7 @@ export function fmtTime(iso: string, bn: boolean): string {
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-export function invoicePaymentDescription(payment: { description?: string; descriptionCode?: 'transport' | 'advance' | 'invoice'; contraPurchaseInvoiceNo?: string; contraSaleInvoiceNo?: string; contraCustomerName?: string }, lang: 'bn' | 'en'): string {
+export function invoicePaymentDescription(payment: { description?: string; descriptionCode?: 'transport' | 'advance' | 'invoice' | 'discount'; contraPurchaseInvoiceNo?: string; contraSaleInvoiceNo?: string; contraCustomerName?: string }, lang: 'bn' | 'en'): string {
   const isBn = lang === 'bn';
   const defaultTransport = 'Transport payment (paid directly by customer)';
   let raw = payment.description?.trim();
@@ -87,6 +87,7 @@ export function invoicePaymentDescription(payment: { description?: string; descr
   for (const reference of [payment.contraPurchaseInvoiceNo, payment.contraSaleInvoiceNo]) {
     if (reference && raw?.endsWith(reference)) raw = raw.slice(0, -reference.length).replace(/\s*[·-]\s*$/, '').trim();
   }
+  if (payment.descriptionCode === 'discount') return [isBn ? 'ডিসকাউন্ট' : 'Discount', raw].filter(Boolean).join(' · ');
   const parts = raw && raw !== defaultTransport ? [raw] : [
     payment.descriptionCode === 'transport' ? (isBn ? 'পরিবহন পেমেন্ট' : 'Transport payment')
       : payment.descriptionCode === 'advance' ? (isBn ? 'অগ্রিম পেমেন্ট সমন্বয়' : 'Advance payment applied')
@@ -112,8 +113,8 @@ export function invoicePaidRows(entries: { method: string; amount: number }[], l
     totals.set(method, (totals.get(method) ?? 0) + amount);
   }
   const labels = lang === 'bn'
-    ? { cash: 'ক্যাশ পরিশোধ', bank: 'ব্যাংক পরিশোধ', transport: 'পরিবহন পেমেন্ট', advance: 'অগ্রিম সমন্বয়', other: 'অন্যান্য পরিশোধ' }
-    : { cash: 'Cash paid', bank: 'Bank paid', transport: 'Transport payment', advance: 'Advance applied', other: 'Other payments' };
+    ? { cash: 'ক্যাশ পরিশোধ', bank: 'ব্যাংক পরিশোধ', transport: 'পরিবহন পেমেন্ট', advance: 'অগ্রিম সমন্বয়', discount: 'ডিসকাউন্ট', other: 'অন্যান্য পরিশোধ' }
+    : { cash: 'Cash paid', bank: 'Bank paid', transport: 'Transport payment', advance: 'Advance applied', discount: 'Discount', other: 'Other payments' };
   return Object.entries(labels).flatMap(([method, label]) => {
     const amount = totals.get(method) ?? 0;
     return amount ? [{ label, amount: money(amount) }] : [];
@@ -124,7 +125,8 @@ export function savedInvoicePaidRows(doc: { paid: number; payments?: InvoicePaym
   accounts: { id: string; type: string }[], lang: 'bn' | 'en', money: (value: number) => string) {
   const entries = doc.payments?.map(payment => {
     const type = accounts.find(account => account.id === payment.accountId)?.type ?? doc.payment?.method;
-    const method = payment.transportContra || payment.transportPayment || payment.descriptionCode === 'transport' ? 'transport'
+    const method = payment.discount || payment.descriptionCode === 'discount' ? 'discount'
+      : payment.transportContra || payment.transportPayment || payment.descriptionCode === 'transport' ? 'transport'
       : payment.advance || payment.descriptionCode === 'advance' ? 'advance'
       : type === 'cash' || type === 'bank' ? type : 'other';
     return { method, amount: payment.amount };

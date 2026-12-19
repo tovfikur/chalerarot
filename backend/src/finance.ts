@@ -9,7 +9,9 @@ import { todayStr } from './units';
  *   Net Purchase  = Purchase - Purchase Return
  *   COGS          = Cost recorded on sales - cost reversed on sales returns
  *   Gross Profit  = Net Sales - COGS
- *   Net Profit    = Gross Profit - Expenses
+ *   Net Profit    = Gross Profit - Expenses - Other income/expense
+ *   (settlement discounts: allowed to customers is an expense, received
+ *    from suppliers is income; both are in Other income/expense)
  *
  * Sale costs and returned costs come from their dated inventory transactions,
  * including any negative-stock cost corrections. StockMovement remains the
@@ -41,6 +43,10 @@ export type PeriodFinance = {
   grossProfit: number;
   expense: number;
   otherIncomeExpense: number;
+  /** Discounts given to customers when collecting dues. */
+  salesDiscount: number;
+  /** Discounts received from suppliers when paying dues. */
+  purchaseDiscount: number;
   netProfit: number;
 };
 
@@ -105,6 +111,12 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
     db.stockMovement.findMany({ where: { type: 'NEGATIVE_STOCK_COGS_ADJUSTMENT', bucket: 'sellable', date: inRange, note: { startsWith: 'Imported opening stock cost adjusted' } }, select: { value: true } }),
     db.payroll.findMany({ where: { paymentStatus: 'paid', paymentDate: inRange }, select: { basicSalary: true } }),
   ]);
+  const [salesDiscountAgg, purchaseDiscountAgg] = await Promise.all([
+    db.customerPayment.aggregate({ where: { active: true, isDiscount: true, date: inRange }, _sum: { amount: true } }),
+    db.vendorPayment.aggregate({ where: { active: true, isDiscount: true, date: inRange }, _sum: { amount: true } }),
+  ]);
+  const salesDiscount = round2(salesDiscountAgg._sum.amount ?? 0);
+  const purchaseDiscount = round2(purchaseDiscountAgg._sum.amount ?? 0);
 
   const salesTotal = sum(sales.map(s => s.total));
   const salesReturn = sum(rets.filter(r => r.kind === 'sale').map(r => r.totalAmount));
@@ -142,7 +154,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
   // increase profit); expense is positive (subtracted below to reduce profit).
   const otherIncomeExpense = round2(journalLines.reduce((total, line) => total + (
     line.account.type === 'income' || line.account.type === 'expense' ? line.debit - line.credit : 0
-  ), 0));
+  ), 0) + salesDiscount - purchaseDiscount);
   const netProfit = round2(grossProfit - expense - otherIncomeExpense);
 
   return {
@@ -151,7 +163,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
     openingStockValue, openingStockCarryIn, openingStockAdded,
     purchase, purchaseReturn, netPurchase, capitalizedLandedCost,
     closingStockValue, damagedStockValue: closeV.damaged,
-    cogs, grossProfit, expense, otherIncomeExpense, netProfit,
+    cogs, grossProfit, expense, otherIncomeExpense, salesDiscount, purchaseDiscount, netProfit,
   };
 }
 

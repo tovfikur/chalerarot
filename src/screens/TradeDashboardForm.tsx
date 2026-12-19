@@ -447,7 +447,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       setPartyMobile(party?.mobile ?? ''); setPartyAddress(party?.address ?? '');
       setMemoNo(doc.invoiceNo ?? ''); setBillDate(`${doc.date.slice(8, 10)}/${doc.date.slice(5, 7)}/${doc.date.slice(0, 4)}`);
       setDiscount(String(doc.discount ?? ''));
-      if (mode === 'purchase') setPaymentNote((doc as PurchaseDetail).paymentNote ?? doc.payments?.find(p => p.note && !p.advance && !p.transportPayment)?.note ?? '');
+      setPaymentNote((mode === 'purchase' ? (doc as PurchaseDetail).paymentNote : (doc as SaleDetail).paymentNote) ?? doc.payments?.find(p => p.note && !p.advance && !p.transportPayment && !p.discount)?.note ?? '');
       setItems(doc.items.filter(line => line.productId && line.enteredQty > 0).map((line, index) => {
         const product = products.find(p => p.id === line.productId);
         const unit = (line.unit || 'medium') as BagUnit;

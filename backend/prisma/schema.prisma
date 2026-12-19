@@ -122,6 +122,7 @@ model Sale {
   customer   Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
   date       String // YYYY-MM-DD
   discount   Float    @default(0)
+  paymentNote String?
   total      Float
   paid       Float    @default(0)
   due        Float    @default(0)
@@ -214,6 +215,8 @@ model CustomerPayment {
   note       String?
   nextDate   String?
   active     Boolean  @default(true)
+  // Settlement discount: reduces the party balance without moving money.
+  isDiscount Boolean @default(false)
   allocationLocked Boolean @default(false)
   createdAt  DateTime @default(now())
 
@@ -235,6 +238,8 @@ model VendorPayment {
   note       String?
   nextDate   String?
   active     Boolean  @default(true)
+  // Settlement discount: reduces the party balance without moving money.
+  isDiscount Boolean @default(false)
   allocationLocked Boolean @default(false)
   createdAt  DateTime @default(now())
 

@@ -178,28 +178,21 @@ export function LabourAccounts({ initialPaymentOperation }: { initialPaymentOper
   };
   const [attendanceYear, attendanceMonthNumber] = attendanceMonth.split('-').map(Number);
   const attendanceDayCount = new Date(attendanceYear, attendanceMonthNumber, 0).getDate();
+  // Same bag lines as the landing card (bagLinesFor): lines switched out of
+  // landing bags are excluded, so a date here matches "আজকের বিক্রির পরিমাণ".
   const attendanceBagSales = useMemo(() => {
     const daily = new Map<string, number>();
-    for (const sale of sales) {
+    for (const sale of saleHistory) {
       if (!sale.date.startsWith(`${attendanceMonth}-`)) continue;
-      for (const item of sale.items ?? []) {
-        if (['small', 'medium', 'large'].includes(item.unit) && item.enteredQty > 0) {
-          daily.set(sale.date, (daily.get(sale.date) ?? 0) + item.enteredQty);
-        }
-      }
+      daily.set(sale.date, (daily.get(sale.date) ?? 0) + sale.bagLines.reduce((sum, line) => sum + line.count, 0));
     }
     return daily;
   }, [attendanceMonth, sales]);
   const attendanceBagTransportAmounts = useMemo(() => {
     const daily = new Map<string, number>();
-    for (const sale of sales) {
+    for (const sale of saleHistory) {
       if (!sale.date.startsWith(`${attendanceMonth}-`)) continue;
-      for (const item of sale.items ?? []) {
-        if (!['small', 'medium', 'large'].includes(item.unit) || item.enteredQty <= 0 || item.qtyKg <= 0) continue;
-        const kgPerBag = Math.round(item.qtyKg / item.enteredQty * 100) / 100;
-        const charge = item.enteredQty * (transportRates[String(kgPerBag)] ?? 0);
-        daily.set(sale.date, (daily.get(sale.date) ?? 0) + charge);
-      }
+      daily.set(sale.date, (daily.get(sale.date) ?? 0) + transportTotalFor([sale], transportRates));
     }
     return daily;
   }, [attendanceMonth, sales, transportRates]);

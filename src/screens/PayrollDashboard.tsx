@@ -9,6 +9,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import {
   api,
@@ -256,6 +257,9 @@ export function PayrollDashboard() {
   const [loans, setLoans] = useState<EmployeeLoanRow[]>([]);
   const [savedMonthly, setMonthly] = useState<PayrollMonthlyRes | null>(null);
   const [drafts, setDrafts] = useState<Record<string, PayrollDraft>>({});
+  const { width: windowWidth } = useWindowDimensions();
+  // Phones and small tablets get one card per employee instead of the wide table.
+  const compactPayroll = windowWidth < 900;
   const [savingAmounts, setSavingAmounts] = useState(false);
   const monthly = useMemo(() => {
     if (!savedMonthly) return null;
@@ -628,9 +632,12 @@ export function PayrollDashboard() {
     }
   };
 
-  const amountCell = (record: PayrollRecordRow, key: PayrollAmount, label: string) => {
+  const amountCell = (record: PayrollRecordRow, key: PayrollAmount, label: string, fill = false) => {
     const value = drafts[record.id]?.[key] ?? String(record[key] ?? 0);
-    return <View style={{ width: 84, alignItems: 'flex-end' }}>
+    // The outer View becomes a CSS table cell on web (flex is ignored there), so the
+    // inner row View does the right-alignment and keeps the input under its header.
+    return <View style={fill ? undefined : { width: 84 }}>
+      <View style={{ flexDirection: 'row', justifyContent: fill ? 'flex-start' : 'flex-end' }}>
       {record.paymentStatus === 'pending' ? <TextInput
         accessibilityLabel={`${record.employee.name} · ${label}`}
         value={numStr(value)} selectTextOnFocus keyboardType="decimal-pad" editable={!savingAmounts}
@@ -640,10 +647,41 @@ export function PayrollDashboard() {
             setDrafts(previous => ({ ...previous, [record.id]: { ...previous[record.id], [key]: input } }));
           }
         }}
-        style={{ width: Math.max(62, (value.length + 1) * 9), alignSelf: 'flex-end', borderWidth: 1, borderColor: color.line, borderRadius: 5, paddingHorizontal: 6, paddingVertical: 4, fontSize: 13, color: color.text, textAlign: 'right' }}
+        style={{ borderWidth: 1, borderColor: color.line, borderRadius: 5, paddingHorizontal: 6, paddingVertical: fill ? 7 : 4, fontSize: 13, color: color.text, textAlign: 'right', ...(fill ? { flex: 1, minWidth: 0 } : { width: Math.max(72, (value.length + 1) * 9) }) }}
       /> : <Text style={{ fontSize: 13, textAlign: 'right', color: color.text }}>{money(record[key] ?? 0)}</Text>}
+      </View>
     </View>;
   };
+
+  const recordActions = (r: PayrollRecordRow) => (
+    <>
+      <TouchableOpacity
+        onPress={() => setDetailRecord(r)}
+        style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' }}
+      >
+        <Text style={{ fontSize: 12, fontWeight: '600', color: '#334155' }}>{L('Details', 'বিস্তারিত')}</Text>
+      </TouchableOpacity>
+      {drafts[r.id] && r.paymentStatus === 'pending' ? (
+        <TouchableOpacity disabled={savingAmounts} onPress={() => saveAmounts(r)} style={{ paddingHorizontal: 11, paddingVertical: 6, backgroundColor: color.primary, borderRadius: 7, opacity: savingAmounts ? 0.6 : 1 }}>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>{L('Save', 'সংরক্ষণ')}</Text>
+        </TouchableOpacity>
+      ) : r.paymentStatus === 'pending' ? (
+        <TouchableOpacity
+          onPress={() => openIndividualPay(r)}
+          style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 7, backgroundColor: '#16A34A' }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>{r.salaryArrears ? L('Pay this month', 'এই মাস পরিশোধ') : L('Pay', 'পরিশোধ')}</Text>
+        </TouchableOpacity>
+      ) : (
+        <TouchableOpacity
+          onPress={() => printSalaryPaymentVoucher(r, business, money, lang)}
+          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>{L('Print', 'প্রিন্ট')}</Text>
+        </TouchableOpacity>
+      )}
+    </>
+  );
 
   // --- Individual Pay ---
   const openIndividualPay = (rec: PayrollRecordRow) => {
@@ -1201,6 +1239,56 @@ export function PayrollDashboard() {
             </View>
           ) : (
             <>
+              {compactPayroll ? (
+                <View style={{ padding: 10, gap: 10 }}>
+                  {monthly.records.map((r, idx) => {
+                    const badge = statusBadge(r.paymentStatus);
+                    const field = (label: string, content: React.ReactNode) => (
+                      <View style={{ flexGrow: 1, flexBasis: 130, minWidth: 120, gap: 4 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: color.muted }}>{label}</Text>
+                        {content}
+                      </View>
+                    );
+                    return (
+                      <View key={r.id} style={{ borderWidth: 1, borderColor: color.line, borderRadius: 12, padding: 12, gap: 10, backgroundColor: '#FFFFFF' }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={{ fontSize: 14, fontWeight: '800', color: color.text }} numberOfLines={2}>
+                              {numStr(idx + 1)}. {r.employee.name}
+                            </Text>
+                            <Text style={{ fontSize: 12, color: color.muted, marginTop: 2 }}>
+                              <Text style={{ fontWeight: '700', color: color.primary }}>{r.employee.employeeCode}</Text>
+                              {r.employee.phone ? ` · ${numStr(r.employee.phone)}` : ''}
+                            </Text>
+                          </View>
+                          <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                            <View style={{ backgroundColor: badge.bg, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: badge.fg }}>{badge.label}</Text>
+                            </View>
+                            {r.paymentDate ? <Text style={{ fontSize: 11, color: color.muted }}>{numStr(r.paymentDate)}</Text> : null}
+                          </View>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                          {field(L('Basic Salary', 'মূল বেতন'), <Text style={{ fontSize: 14, fontWeight: '700', color: color.text, paddingVertical: 4 }}>{money(r.basicSalary)}</Text>)}
+                          {field(L('Salary arrears', 'বকেয়া বেতন'), amountCell(r, 'salaryArrears', L('Salary arrears', 'বকেয়া বেতন'), true))}
+                          {field(L('Bonus', 'বোনাস'), amountCell(r, 'bonus', L('Bonus', 'বোনাস'), true))}
+                          {field(L('Salary advance', 'অগ্রিম বেতন'), amountCell(r, 'salaryAdvance', L('Salary advance', 'অগ্রিম বেতন'), true))}
+                          {field(L('Loan Adj.', 'লোন সমন্বয়'), amountCell(r, 'loanAdjustment', L('Loan adjustment', 'লোন সমন্বয়'), true))}
+                        </View>
+
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderTopWidth: 1, borderColor: '#F1F5F9', paddingTop: 10 }}>
+                          <View>
+                            <Text style={{ fontSize: 11, color: color.muted }}>{L('Net Salary', 'নিট বেতন')}</Text>
+                            <Text style={{ fontSize: 16, fontWeight: '800', color: color.text }}>{money(r.netWithArrears ?? r.netSalary)}</Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', gap: 6 }}>{recordActions(r)}</View>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : (
               <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}>
                 {Platform.OS === 'web' && <style>{monthlyPayrollTableCss}</style>}
                 <View nativeID="monthly-payroll-table" style={{ flex: 1, minWidth: 1370, width: '100%' }}>
@@ -1256,31 +1344,7 @@ export function PayrollDashboard() {
                         <Text style={{ width: 105, fontSize: 12, color: color.muted }}>{r.paymentDate ? numStr(r.paymentDate) : '—'}</Text>
                         <View style={{ width: 165 }}>
                           <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
-                            <TouchableOpacity
-                              onPress={() => setDetailRecord(r)}
-                              style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' }}
-                            >
-                              <Text style={{ fontSize: 12, fontWeight: '600', color: '#334155' }}>{L('Details', 'বিস্তারিত')}</Text>
-                            </TouchableOpacity>
-                            {drafts[r.id] && r.paymentStatus === 'pending' ? (
-                              <TouchableOpacity disabled={savingAmounts} onPress={() => saveAmounts(r)} style={{ padding: 6, backgroundColor: color.primary, borderRadius: 7 }}>
-                                <Text style={{ color: '#fff' }}>{L('Save', 'সংরক্ষণ')}</Text>
-                              </TouchableOpacity>
-                            ) : r.paymentStatus === 'pending' ? (
-                              <TouchableOpacity
-                                onPress={() => openIndividualPay(r)}
-                                style={{ paddingHorizontal: 11, paddingVertical: 6, borderRadius: 7, backgroundColor: '#16A34A' }}
-                              >
-                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>{r.salaryArrears ? L('Pay this month', 'এই মাস পরিশোধ') : L('Pay', 'পরিশোধ')}</Text>
-                              </TouchableOpacity>
-                            ) : (
-                              <TouchableOpacity
-                                onPress={() => printSalaryPaymentVoucher(r, business, money, lang)}
-                                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' }}
-                              >
-                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>{L('Print', 'প্রিন্ট')}</Text>
-                              </TouchableOpacity>
-                            )}
+                            {recordActions(r)}
                           </View>
                         </View>
                       </View>
@@ -1288,6 +1352,7 @@ export function PayrollDashboard() {
                   })}
                 </View>
               </ScrollView>
+              )}
 
               {/* Footer Totals */}
               <View style={{ backgroundColor: '#F8FAFC', borderTopWidth: 2, borderColor: '#CBD5E1', padding: 14, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 }}>
