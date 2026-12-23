@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 // Shared KG conversion. Stock is ALWAYS KG; bags/ton are entry units only.
 export type BagUnit = 'kg' | 'small' | 'medium' | 'large' | 'ton';
 
@@ -22,8 +23,13 @@ export const isUnit = (u: unknown): u is BagUnit =>
 
 export const todayStr = () => businessToday();
 
-// Business calendar date (Asia/Dhaka) as YYYY-MM-DD.
-export const businessToday = () => {
+// Working date chosen in the app for the current request (X-Work-Date header).
+export const workDateStore = new AsyncLocalStorage<string>();
+
+// Business calendar date as YYYY-MM-DD: the request's working date, else today in Asia/Dhaka.
+export const businessToday = () => workDateStore.getStore() ?? realBusinessToday();
+
+export const realBusinessToday = () => {
   try {
     return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
   } catch {

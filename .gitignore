@@ -10,6 +10,7 @@ backend/prisma/migrations/*
 !backend/prisma/migrations/20261212160000_salary_advances/
 !backend/prisma/migrations/20261212190000_payroll_bonus/
 !backend/prisma/migrations/20261213010000_purchase_report_fields/
+!backend/prisma/migrations/20261221160000_purchase_other_expense/
 backend/prisma/seed-users.ts
 
 # Build artifacts

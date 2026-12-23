@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { api, LabourAccountsData } from '../api';
-import { useApp } from '../store';
+import { useApp, today } from '../store';
 import { useAuth } from '../auth';
 import { icons } from '../icons';
 import { Btn, Card, color, Field, SectionHead, useMoney, useNum } from '../ui';
 import { useBreakpoint } from '../responsive';
 
-const todayDhaka = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date());
+const todayDhaka = today;
 
 type LabourOperation = 'transport' | 'stockInLabour' | 'stockOutLabour';
 

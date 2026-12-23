@@ -5,6 +5,7 @@ import { useMoney, useNum, useDateStr, toBnDigits, color } from '../ui';
 import { AppIcon, icons } from '../icons';
 import { useBreakpoint } from '../responsive';
 import { fmtTime } from '../invoice';
+import { WorkDateChip } from '../WorkDatePicker';
 
 interface HomeDashboardProps {
   go?: (route: string) => void;
@@ -94,18 +95,6 @@ export function HomeDashboard({
   const activeDueCustCount = useMemo(() => customers.filter(c => bal('c', c.id).balance > 0).length, [customers, bal]);
   const activePayableVendCount = useMemo(() => vendors.filter(v => bal('v', v.id).balance > 0).length, [vendors, bal]);
 
-  // Today formatted
-  const formattedToday = useMemo(() => {
-    const now = new Date();
-    const day = now.getDate();
-    const monthNamesBn = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
-    const monthNamesEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const year = now.getFullYear();
-    if (lang === 'bn') {
-      return `${toBnDigits(day)} ${monthNamesBn[now.getMonth()]}, ${toBnDigits(year)}`;
-    }
-    return `${day} ${monthNamesEn[now.getMonth()]} ${year}`;
-  }, [lang]);
 
   return (
     <ScrollView style={styles.scrollWrapper} contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
@@ -124,9 +113,7 @@ export function HomeDashboard({
                 </Text>
                 
               </View>
-              <Text style={styles.headerSubtitle}>
-                {lang === 'bn' ? `আজ: ${formattedToday}` : `Date: ${formattedToday}`}
-              </Text>
+              <WorkDateChip variant="header" />
             </View>
           </View>
         </View>

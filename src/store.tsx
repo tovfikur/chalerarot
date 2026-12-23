@@ -1,3 +1,4 @@
+import { workDate, setWorkDate as storeWorkDate } from './workDate';
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { Lang, Key, tr } from './i18n';
 import { api, Expense, MoneyAccountRow, MoneyBalance, MoneyMethod, MoneyTransfer, PeriodFinance, SettlementStatus } from './api';
@@ -15,15 +16,10 @@ export type PurchaseLineIn = { productId: string; unit: string; enteredQty: numb
 export type StockTx = { id: string; productId: string; productName?: string; type: 'OPENING' | 'PURCHASE' | 'SALE' | 'ADJUSTMENT' | string; qty: number; bags: number; unitCost: number; bagUnitPrice: number; amount: number; date: string; transactionNo?: string; note?: string };
 export type SaleRec = { id: string; date: string; discount?: number | null; transportPaid?: number; paymentNote?: string | null; profit: number; total: number; customerId?: string; invoiceNo?: string; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; cogs: number; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] };
 /** Completed purchase, straight from the bootstrap payload (no extra request). */
-export type PurchaseRec = { id: string; vendorId: string; date: string; discount?: number | null; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] };
+export type PurchaseRec = { id: string; vendorId: string; date: string; discount?: number | null; otherExpense?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] };
 
-export const today = () => {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date());
-  const value = (key: string) => parts.find(p => p.type === key)?.value ?? '';
-  return `${value('year')}-${value('month')}-${value('day')}`;
-};
+// "Today" everywhere in the app is the selected working date (see workDate.ts).
+export const today = workDate;
 
 // Service interface is unchanged in shape; implementations now persist via REST.
 export interface Service {
@@ -34,7 +30,7 @@ export interface Service {
   bulkUploadParties(kind: 'c' | 'v', items: any[]): Promise<import('./api').BulkImportRes>;
   refresh(): Promise<void>;
   sale(a: { customerId?: string; lines: SaleLineIn[]; discount: number; paid: number; transportPaid?: number; transportPaymentNote?: string; transportContraPurchaseNo?: string; accountId?: string; payments?: { accountId: string; amount: number }[]; next?: string; date?: string; memoNo?: string }): Promise<{ id: string; invoiceNo?: string; total: number }>;
-  purchase(a: { discount?: number; paymentNote?: string; vendorId: string; lines: PurchaseLineIn[]; paid: number; accountId?: string; payments?: { accountId: string; amount: number }[]; next?: string; date?: string; memoNo?: string }): Promise<{ id: string; invoiceNo?: string; total: number }>;
+  purchase(a: { discount?: number; otherExpense?: number; paymentNote?: string; vendorId: string; lines: PurchaseLineIn[]; paid: number; accountId?: string; payments?: { accountId: string; amount: number }[]; next?: string; date?: string; memoNo?: string }): Promise<{ id: string; invoiceNo?: string; total: number }>;
   money(kind: 'c' | 'v', a: { partyId: string; amount: number; accountId: string; date: string; note?: string; next?: string }): Promise<void>;
   partyPaymentSplit(a: { kind: 'c' | 'v'; partyId: string; payments: { accountId: string; amount: number }[]; discount?: number; date: string; note?: string }): Promise<{ payments: { id: string; paymentNo: string; amount: number; accountId: string }[]; discount?: { id: string; paymentNo: string; amount: number } | null }>;
   saveExpense(e: { id?: string; category: string; customName?: string; amount: number; accountId?: string; date: string; note?: string; capitalized?: boolean; landingType?: 'transport' | 'stockInLabour' | 'stockOutLabour' }): Promise<void>;
@@ -64,6 +60,9 @@ type Ctx = Service & {
   financeLifetime: PeriodFinance | null;
   financePeriod: PeriodFinance | null;
   bal: (kind: 'c' | 'v', id: string) => { balance: number; total: number; paid: number };
+  /** Selected working date (YYYY-MM-DD) and its setter; changing it reloads all data. */
+  workDate: string;
+  setWorkDate: (date: string) => Promise<void>;
   stats: () => { todaySale: number; todayCollect: number; todayPurchase: number; todayProfit: number; todayDue: number; todayExpense: number; totalSale: number; totalPurchase: number; totalProfit: number; due: number; payable: number };
 };
 const C = createContext<Ctx>(null as any);
@@ -128,7 +127,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSales(b.sales.map(s => ({ discount: s.discount, transportPaid: s.transportPaid, paymentNote: s.paymentNote, id: s.id, date: s.date, total: s.total, profit: s.profit, cogs: s.cogs ?? 0, customerId: s.customerId, invoiceNo: s.invoiceNo, paid: s.paid, cashPaid: s.cashPaid, bankPaid: s.bankPaid, due: s.due, status: s.status ?? (s.due > 0 ? 'due' : 'paid'), createdAt: s.createdAt, items: s.items ?? [] })));
     // Purchases were already fetched by /bootstrap; keep the saved fields so the
     // Purchase module can list its own records without another request.
-    setPurchases(b.purchases.map(p => ({ discount: p.discount, paymentNote: p.paymentNote, id: p.id, vendorId: p.vendorId, date: p.date, total: p.total, paid: p.paid, cashPaid: p.cashPaid, bankPaid: p.bankPaid, due: p.due, status: p.status ?? (p.due > 0 ? 'due' : 'paid'), invoiceNo: p.invoiceNo, items: p.items ?? [] })));
+    setPurchases(b.purchases.map(p => ({ discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote, id: p.id, vendorId: p.vendorId, date: p.date, total: p.total, paid: p.paid, cashPaid: p.cashPaid, bankPaid: p.bankPaid, due: p.due, status: p.status ?? (p.due > 0 ? 'due' : 'paid'), invoiceNo: p.invoiceNo, items: p.items ?? [] })));
     setExpenses(b.expenses);
     setReturns(b.returns);
     setMoney(b.money ?? []);
@@ -149,6 +148,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   useEffect(() => { load(); }, [load]);
+
+  const [currentWorkDate, setCurrentWorkDate] = useState(workDate());
+  const setWorkDate = useCallback(async (date: string) => {
+    storeWorkDate(date);
+    // Forget any bill date the entry forms remembered, so new entries follow the new date.
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage?.removeItem('chaler_arot_session_bill_date');
+        window.localStorage?.removeItem('chaler_arot_is_date_locked');
+        window.localStorage?.removeItem('chaler_arot_locked_date');
+      }
+    } catch {}
+    setCurrentWorkDate(workDate());
+    await refresh();
+  }, [refresh]);
 
   // Stable translator identity: memoized components (e.g. the POS product grid)
   // use `t` in their callback deps, so it must not change on every store render.
@@ -200,8 +214,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refresh().catch(() => {});
       return r;
     },
-    purchase: async ({ vendorId, lines, discount, paymentNote, paid, accountId, payments, next, date, memoNo }) => {
-      const r = await api.createPurchase({ vendorId, lines, discount, paymentNote, paid, accountId, payments, next, date, memoNo });
+    purchase: async ({ vendorId, lines, discount, otherExpense, paymentNote, paid, accountId, payments, next, date, memoNo }) => {
+      const r = await api.createPurchase({ vendorId, lines, discount, otherExpense, paymentNote, paid, accountId, payments, next, date, memoNo });
       refresh().catch(() => {});
       return r;
     },
@@ -283,5 +297,5 @@ export function AppProvider({ children }: { children: ReactNode }) {
       payable: vendors.reduce((s, v) => s + Math.max(0, bal('v', v.id).balance), 0),
     };
   };
-  return <C.Provider value={{ ...svc, business, saveBusiness, lang, setLang, t, ready, loadError, retry: load, products, customers, vendors, cTx, vTx, stockTx, sales, purchases, expenses, returns, moneyBalances: money, moneyTransfers: transfers, moneyAccounts: accounts, financeToday, financeLifetime, financePeriod, bal, stats }}>{children}</C.Provider>;
+  return <C.Provider value={{ ...svc, business, saveBusiness, lang, setLang, t, ready, loadError, retry: load, products, customers, vendors, cTx, vTx, stockTx, sales, purchases, expenses, returns, moneyBalances: money, moneyTransfers: transfers, moneyAccounts: accounts, financeToday, financeLifetime, financePeriod, bal, stats, workDate: currentWorkDate, setWorkDate }}>{children}</C.Provider>;
 }

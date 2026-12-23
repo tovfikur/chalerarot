@@ -1,4 +1,5 @@
 // REST client for the chalarot-api backend.
+import { workDate } from './workDate';
 // Base URL comes from EXPO_PUBLIC_API_URL (see .env.example).
 const BASE = process.env.EXPO_PUBLIC_API_URL ?? (__DEV__
   ? 'http://localhost:4000/api'
@@ -20,7 +21,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     r = await fetch(`${BASE}${path}`, {
       ...init,
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      // The backend dates new entries and "today" figures by this working date.
+      headers: { 'Content-Type': 'application/json', 'X-Work-Date': workDate(), ...(init?.headers ?? {}) },
     });
   } catch (e) {
     throw new Error('Cannot reach server');
@@ -88,7 +90,7 @@ export type SaleDetail = {
   payment?: TxnPayment; payments?: InvoicePayment[]; returns?: { id: string; returnNo?: string; date: string; amount: number }[];
 };
 export type PurchaseDetail = {
-  discount?: number | null; paymentNote?: string | null;
+  discount?: number | null; otherExpense?: number; paymentNote?: string | null;
   id: string; invoiceNo?: string; date: string; createdAt: string;
   total: number; paid: number; due: number; status?: SettlementStatus; nextDate?: string;
   vendor: { id?: string; name: string; mobile: string }; items: TxnItem[];
@@ -223,7 +225,7 @@ export const api = {
     customers: import('./store').Party[];
     vendors: import('./store').Party[];
     sales: { id: string; customerId?: string; date: string; discount?: number | null; transportPaid?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
-    purchases: { id: string; vendorId: string; date: string; createdAt?: string; discount?: number | null; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] }[];
+    purchases: { id: string; vendorId: string; date: string; createdAt?: string; discount?: number | null; otherExpense?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] }[];
     customerPayments: { id: string; paymentNo: string; transactionNo?: string; customerId: string; amount: number; date: string; note?: string; method?: string; returnId?: string; returnNo?: string; createdAt?: string; saleId?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
     vendorPayments: { id: string; paymentNo: string; transactionNo?: string; vendorId: string; amount: number; date: string; note?: string; returnId?: string; returnNo?: string; createdAt?: string; purchaseId?: string; method?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
     movements: { id: string; productId: string; productName: string; type: string; qty: number; bags: number; unitCost: number; bagUnitPrice: number; amount: number; date: string; transactionNo?: string; note?: string }[];
@@ -262,6 +264,8 @@ export const api = {
   saleDetail: (id: string) => req<SaleDetail>(`/sales/${id}`),
   purchaseDetail: (id: string) => req<PurchaseDetail>(`/purchases/${id}`),
   customerPayment: (b: object) => req<IdRes>('/customer-payments', { method: 'POST', body: JSON.stringify(b) }),
+  updatePartyEntry: (b: { ids: string[]; kind: 'c' | 'v'; partyId: string; payments: { accountId: string; amount: number }[]; discount?: number; date: string; note?: string }) => req<{ payments: { id: string; paymentNo: string; amount: number; accountId: string }[]; discount?: { id: string; paymentNo: string; amount: number } | null }>('/party-payments/entry', { method: 'PUT', body: JSON.stringify(b) }),
+  deletePartyEntry: (b: { kind: 'c' | 'v'; ids: string[] }) => req<{ deleted: boolean }>('/party-payments/entry', { method: 'DELETE', body: JSON.stringify(b) }),
   partyPaymentSplit: (b: { kind: 'c' | 'v'; partyId: string; payments: { accountId: string; amount: number }[]; discount?: number; date: string; note?: string }) => req<{ payments: { id: string; paymentNo: string; amount: number; accountId: string }[]; discount?: { id: string; paymentNo: string; amount: number } | null }>('/party-payments/split', { method: 'POST', body: JSON.stringify(b) }),
   vendorPayment: (b: object) => req<IdRes>('/vendor-payments', { method: 'POST', body: JSON.stringify(b) }),
 

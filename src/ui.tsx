@@ -313,6 +313,8 @@ export type TableColumn<T> = {
   /** Share of the row width. Amounts usually use a small fixed flex. */
   flex?: number;
   align?: 'left' | 'right';
+  /** Narrowest the column may get, so its header stays on one line. */
+  minWidth?: number;
   /** Provide to make the column sortable (client side, no refetch). */
   sort?: (row: T) => string | number;
   /** `fs` is the resolved row font size, so columns stay typographically even. */
@@ -369,13 +371,13 @@ export function ListTable<T>({
   const cell = (c: TableColumn<T>, row: T, header: boolean) => {
     const right = c.align === 'right';
     return (
-      <View key={c.key} style={{ flex: c.flex ?? 1, alignItems: right ? 'flex-end' : 'flex-start', paddingHorizontal: 8 }}>
+      <View key={c.key} style={{ flex: c.flex ?? 1, minWidth: c.minWidth, alignItems: right ? 'flex-end' : 'flex-start', paddingHorizontal: c.minWidth ? 12 : 8 }}>
         {header ? (
           <Pressable
             onPress={c.sort ? () => tap(c.key) : undefined}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 4, justifyContent: right ? 'flex-end' : 'flex-start', ...(c.sort ? { cursor: 'pointer' } : null) }}
           >
-            <Text style={{ fontSize: fs - 1, fontWeight: '700', color: color.muted }}>{c.label}</Text>
+            <Text style={{ fontSize: fs - 1, fontWeight: '700', color: color.muted, ...(c.minWidth ? { whiteSpace: 'nowrap' } : null) } as any}>{c.label}</Text>
             {c.sort && sort?.key === c.key ? (
               <Text style={{ fontSize: fs - 2, color: color.primary, fontWeight: '700' }}>{sort.dir === 'asc' ? '\u2191' : '\u2193'}</Text>
             ) : null}
@@ -422,7 +424,7 @@ function RowPressable<T>({ row, selected, onPress, columns }: { row: T; selected
       })}
     >
       {columns.map(c => (
-        <View key={c.key} style={{ flex: c.flex ?? 1, alignItems: c.align === 'right' ? 'flex-end' : 'flex-start', paddingHorizontal: 8, justifyContent: 'center' }}>
+        <View key={c.key} style={{ flex: c.flex ?? 1, minWidth: c.minWidth, alignItems: c.align === 'right' ? 'flex-end' : 'flex-start', paddingHorizontal: c.minWidth ? 12 : 8, justifyContent: 'center' }}>
           {c.render(row, fs)}
         </View>
       ))}

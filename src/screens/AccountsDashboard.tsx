@@ -71,6 +71,7 @@ interface AccountsDashboardProps {
   go?: (route: string) => void;
   focus?: { kind: 'c' | 'v'; id: string } | null;
   onFocusDone?: () => void;
+  onEditTransaction?: (kind: 'sale' | 'purchase', id: string) => void;
 }
 
 const reportAccountName = (name: string) => name.replace(/^(Cash|Bank):\s*(cash|bank)$/i, '$1');
@@ -324,7 +325,7 @@ const ACCOUNT_REPORT_TYPES: { id: AccountReportType; en: string; bn: string }[] 
   { id: 'cashflow', en: 'Cash flow', bn: 'নগদ প্রবাহ' }, { id: 'profitLoss', en: 'Profit and loss', bn: 'লাভ-ক্ষতি' },
 ];
 
-export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardProps) {
+export function AccountsDashboard({ go, focus, onFocusDone, onEditTransaction }: AccountsDashboardProps) {
   const {
     t,
     lang, business,
@@ -2556,8 +2557,8 @@ export function AccountsDashboard({ go, focus, onFocusDone }: AccountsDashboardP
       </View>
 
       {activeTab === 'dailyCash' && <DailyCashDashboard embedded />}
-      {activeTab === 'collection' && <Money kind="c" done={() => { setActiveTab('overview'); void refresh(); }} />}
-      {activeTab === 'supplierPayment' && <Money kind="v" done={() => { setActiveTab('overview'); void refresh(); }} />}
+      {activeTab === 'collection' && <Money kind="c" done={() => { setActiveTab('overview'); void refresh(); }} onEditTransaction={onEditTransaction} />}
+      {activeTab === 'supplierPayment' && <Money kind="v" done={() => { setActiveTab('overview'); void refresh(); }} onEditTransaction={onEditTransaction} />}
       {activeTab === 'transportPayment' && <LabourAccounts initialPaymentOperation="transport" />}
       {activeTab === 'stockInPayment' && <LabourAccounts initialPaymentOperation="stockInLabour" />}
       {activeTab === 'stockOutPayment' && <LabourAccounts initialPaymentOperation="stockOutLabour" />}

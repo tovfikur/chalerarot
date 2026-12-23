@@ -27,7 +27,11 @@ export type InvData = {
   paidRows?: { label: string; amount: string }[];
   fullyPaid?: boolean;
   hidePay?: boolean;
+  /** Sale and purchase invoices: gross total, non-zero settlement rows, invoice due, previous due, current due. */
+  itemizedSummary?: boolean;
   balanceSummary?: { previousDue: string; amount?: string; currentDue: string };
+  /** More was paid than the invoice amount: shown in place of the balance summary. */
+  advanceSummary?: { label: string; amount: string };
 };
 
 // Product, bags, kg, rate per bag, total. Percentages are shared with the printed table.
@@ -107,23 +111,46 @@ export const invoicePaymentAmount = (payments: { amount: number }[] | undefined,
   return { paid: normalizedPaid, due: Math.max(0, Math.round((total - normalizedPaid) * 100) / 100), fullyPaid: total - normalizedPaid <= 0.005 };
 };
 
-export function invoicePaidRows(entries: { method: string; amount: number }[], lang: 'bn' | 'en', money: (value: number) => string) {
+export function invoicePaidRows(entries: { method: string; amount: number }[], lang: 'bn' | 'en', money: (value: number) => string, keep: string[] = []) {
   const totals = new Map<string, number>();
   for (const { method, amount } of entries) {
     totals.set(method, (totals.get(method) ?? 0) + amount);
   }
   const labels = lang === 'bn'
-    ? { cash: 'ক্যাশ পরিশোধ', bank: 'ব্যাংক পরিশোধ', transport: 'পরিবহন পেমেন্ট', advance: 'অগ্রিম সমন্বয়', discount: 'ডিসকাউন্ট', other: 'অন্যান্য পরিশোধ' }
-    : { cash: 'Cash paid', bank: 'Bank paid', transport: 'Transport payment', advance: 'Advance applied', discount: 'Discount', other: 'Other payments' };
+    ? { cash: 'ক্যাশ পরিশোধ', bank: 'ব্যাংক পরিশোধ', discount: 'ছাড়', otherExpense: 'অন্যান্য খরচ', transport: 'পরিবহন পেমেন্ট', advance: 'অগ্রিম সমন্বয়', other: 'অন্যান্য পরিশোধ' }
+    : { cash: 'Cash paid', bank: 'Bank paid', discount: 'Discount', otherExpense: 'Other expense', transport: 'Transport payment', advance: 'Advance applied', other: 'Other payments' };
   return Object.entries(labels).flatMap(([method, label]) => {
     const amount = totals.get(method) ?? 0;
-    return amount ? [{ label, amount: money(amount) }] : [];
+    return amount || keep.includes(method) ? [{ label, amount: money(amount) }] : [];
   });
 }
 
-export function savedInvoicePaidRows(doc: { paid: number; payments?: InvoicePayment[]; payment?: TxnPayment },
-  accounts: { id: string; type: string }[], lang: 'bn' | 'en', money: (value: number) => string) {
-  const entries = doc.payments?.map(payment => {
+// Everything below the product lines of a sale or purchase invoice. `total` is net of discount;
+// the printed total is gross, so the discount appears as its own row after the bank payment.
+export function tradeInvoiceSummary(
+  sale: { total: number; discount: number; otherExpense?: number; due: number; previousDue?: number; currentDue?: number },
+  paid: { method: string; amount: number }[], lang: 'bn' | 'en', money: (value: number) => string,
+  // Purchase invoices always list discount and other expense, ৳0 included.
+  keep: string[] = [],
+) {
+  return {
+    itemizedSummary: true,
+    total: money(Math.round((sale.total + sale.discount) * 100) / 100),
+    paidRows: invoicePaidRows([...paid, { method: 'discount', amount: sale.discount },
+      // Purchase memo amount: shown after the discount, never part of the total or any due.
+      { method: 'otherExpense', amount: sale.otherExpense ?? 0 }], lang, money, keep),
+    due: money(sale.due),
+    fullyPaid: false,
+    balanceSummary: sale.previousDue === undefined || sale.currentDue === undefined ? undefined
+      : { previousDue: money(sale.previousDue), currentDue: money(sale.currentDue) },
+  };
+}
+
+type SavedPaidDoc = { paid: number; payments?: InvoicePayment[]; payment?: TxnPayment };
+
+export function savedInvoicePaidEntries(doc: SavedPaidDoc, accounts: { id: string; type: string }[]) {
+  if (!doc.payments?.length) return [{ method: doc.payment?.method === 'cash' || doc.payment?.method === 'bank' ? doc.payment.method : 'other', amount: doc.paid }];
+  return doc.payments.map(payment => {
     const type = accounts.find(account => account.id === payment.accountId)?.type ?? doc.payment?.method;
     const method = payment.discount || payment.descriptionCode === 'discount' ? 'discount'
       : payment.transportContra || payment.transportPayment || payment.descriptionCode === 'transport' ? 'transport'
@@ -131,9 +158,6 @@ export function savedInvoicePaidRows(doc: { paid: number; payments?: InvoicePaym
       : type === 'cash' || type === 'bank' ? type : 'other';
     return { method, amount: payment.amount };
   });
-  if (entries?.length) return invoicePaidRows(entries, lang, money);
-  const method = doc.payment?.method;
-  return method === 'cash' || method === 'bank' ? invoicePaidRows([{ method, amount: doc.paid }], lang, money) : [];
 }
 
 export function buildInvoiceText(d: InvData): string {
@@ -159,8 +183,9 @@ export function buildInvoiceText(d: InvData): string {
   out.push(
     '----------------------------------', '',
     ...(d.payments?.length ? [] : [`${L.total}: ${d.total}`]),
+    ...(d.itemizedSummary ? [...(d.paidRows ?? []).map(row => `${row.label}: ${row.amount}`), `${L.totalDue}: ${d.due}`] : []),
     ...(d.balanceSummary ? [`${L.previousDue}: ${d.balanceSummary.previousDue}`, ...(d.balanceSummary.amount ? [`${L.amount}: ${d.balanceSummary.amount}`] : []), `${L.currentDue}: ${d.balanceSummary.currentDue}`] : []),
-    ...(d.hidePay ? [] : [`${L.paid}: ${d.paid}`, d.fullyPaid ? L.fullyPaid : `${L.totalDue}: ${d.due}`]),
+    ...(d.hidePay || d.itemizedSummary ? [] : [`${L.paid}: ${d.paid}`, d.fullyPaid ? L.fullyPaid : `${L.totalDue}: ${d.due}`]),
     ...(d.extra ?? []).map(e => `${e.label}: ${e.value}`),
     d.next ? `${L.payDate}: ${d.next}` : '',
     '', '----------------------------------', '', L.thanks,
@@ -180,7 +205,7 @@ export function buildInvoiceHTML(d: InvData): string {
   const itemsTable = hasTabularCols
     ? `<table class="items-5"><colgroup>${invoiceColumnWidths.map(width => `<col style="width:${width}%">`).join('')}</colgroup><thead><tr><th>${esc(L.product)}</th><th class="num">${esc(L.bags ?? 'বস্তা')}</th><th class="num">${esc(L.kg ?? 'কেজি')}</th><th class="num">${esc(L.rate)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody>${totalsFooter}</table>`
     : `<table class="items"><thead><tr><th>${esc(L.product)}</th><th>${esc(L.description)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody></table>`;
-  const paidRows = d.paidRows?.length ? d.paidRows : [{ label: L.paid, amount: d.paid }];
+  const paidRows = d.paidRows?.length || d.itemizedSummary ? d.paidRows ?? [] : [{ label: L.paid, amount: d.paid }];
   return `<!DOCTYPE html><html><head><meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${esc(d.no)}</title>
@@ -218,7 +243,7 @@ ${itemsTable}
 ${totalsFooter ? '' : `<div class="summary"><div class="row big"><span>${esc(L.total)}</span><span>${esc(d.total)}</span></div></div>`}
 ${d.hidePay ? '' : `<div class="summary">${paidRows.map(row => `<div class="row"><span>${esc(row.label)}</span><span>${esc(row.amount)}</span></div>`).join('')}
 ${d.fullyPaid ? `<div class="row"><span>${esc(L.fullyPaid)}</span><span>✓</span></div>` : `<div class="row"><span>${esc(L.totalDue)}</span><span>${esc(d.due)}</span></div>`}</div>`}
-${d.balanceSummary ? `<div class="summary"><div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div>${d.balanceSummary.amount ? `<div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div>` : ''}<div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div></div>` : ''}
+${d.advanceSummary ? `<div class="summary"><div class="row big"><span>${esc(d.advanceSummary.label)}</span><span>${esc(d.advanceSummary.amount)}</span></div></div>` : d.balanceSummary ? `<div class="summary"><div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div>${d.balanceSummary.amount ? `<div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div>` : ''}<div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div></div>` : ''}
 ${(d.extra ?? []).map(e => `<div class="row${e.tone === 'loss' ? ' loss' : ''}"><span>${esc(e.label)}</span><span>${esc(e.value)}</span></div>`).join('')}
 ${d.next ? `<div class="row"><span>${esc(L.payDate)}</span><span>${esc(d.next)}</span></div>` : ''}
 <hr /><div class="center">${esc(L.thanks)}</div>

@@ -326,7 +326,7 @@ async function editSale(req: Request, res: Response) {
 
 async function editPurchase(req: Request, res: Response) {
   try {
-    const { vendorId, lines, paid, accountId, date, next, payments, paymentNote } = req.body ?? {};
+    const { vendorId, lines, paid, accountId, date, next, payments, paymentNote, otherExpense } = req.body ?? {};
     if (!vendorId) return res.status(400).json({ error: 'Vendor is required' });
     if (!Array.isArray(lines) || !lines.length) return res.status(400).json({ error: 'No items in purchase' });
     const day = transactionDay(date); checkPromiseDay(next);
@@ -375,7 +375,7 @@ async function editPurchase(req: Request, res: Response) {
       const discount = Math.min(total, Math.max(0, round2(num(req.body.discount, old.discount ?? 0))));
       total = round2(total - discount);
       const cappedPay = Math.min(pay, total); const due = round2(total - cappedPay);
-      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, discount, paymentNote: paymentNote ?? null, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems } } });
+      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, discount, otherExpense: Math.max(0, round2(num(otherExpense, old.otherExpense))), paymentNote: paymentNote ?? null, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems } } });
       const postPayment = async (amount: number, acc: any) => {
         const payment = await t.vendorPayment.create({ data: { paymentNo: await nextPaymentNo(t), vendorId: vendor.id, purchaseId: old.id, amount, date: day, note: paymentNote ?? null } });
         await recordMovement(t, { accountId: acc.id, method: acc.type, direction: 'out', amount, date: day, sourceType: 'purchase', sourceId: `${old.id}:${payment.id}`, note: paymentNote ?? old.invoiceNo });
@@ -935,7 +935,7 @@ tx.get('/purchases/:id', async (req: Request, res: Response) => {
   const displayPaid = Math.min(netTotal, Math.max(0, round2(st?.paid ?? p.paid)));
   const displayDue = Math.max(0, round2(st?.due ?? (netTotal - displayPaid)));
   res.json({
-    id: p.id, invoiceNo: p.invoiceNo, date: p.date, createdAt: p.createdAt, discount: p.discount, paymentNote: p.paymentNote,
+    id: p.id, invoiceNo: p.invoiceNo, date: p.date, createdAt: p.createdAt, discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote,
     total: returnTotal > 0 ? netTotal : p.total,
     paid: returnTotal > 0 ? displayPaid : (st?.paid ?? p.paid),
     due: returnTotal > 0 ? displayDue : (st?.due ?? p.due),
@@ -982,7 +982,7 @@ tx.get('/purchases/:id/returnable', async (req: Request, res: Response) => {
 // POST /api/purchases { vendorId, lines: [{productId, unit, enteredQty, rate?}], paid?, method?, next?, date?, memoNo? }
 tx.post('/purchases', async (req: Request, res: Response) => {
   try {
-    const { vendorId, lines, paid, method, accountId, next, date, memoNo, paymentNote, advanceToApply } = req.body ?? {};
+    const { vendorId, lines, paid, method, accountId, next, date, memoNo, paymentNote, advanceToApply, otherExpense } = req.body ?? {};
     if (!vendorId) return res.status(400).json({ error: 'Vendor is required' });
     if (!Array.isArray(lines) || !lines.length) return res.status(400).json({ error: 'No items in purchase' });
     const day = transactionDay(date);
@@ -1089,7 +1089,7 @@ tx.post('/purchases', async (req: Request, res: Response) => {
       const pur = await t.purchase.create({
         data: {
           id: purchaseId,
-          vendorId: String(vendorId), date: day, discount, paymentNote: paymentNote ?? null,
+          vendorId: String(vendorId), date: day, discount, otherExpense: Math.max(0, round2(num(otherExpense))), paymentNote: paymentNote ?? null,
           total: grossTotal,
           paid: cappedPayP,
           due,
@@ -1170,78 +1170,216 @@ tx.post('/purchases', async (req: Request, res: Response) => {
 });
 
 // One confirmed customer/vendor entry may be split between its cash and bank ledgers.
+type PartyEntryInput = { kind: 'c' | 'v'; partyId: string; rows: { accountId: string; amount: number }[]; discount: number; day: string; note: string | null };
+
+/** Reads and validates the body shared by saving and editing a collection or payment entry. */
+function partyEntryBody(body: any): PartyEntryInput {
+  const { kind, partyId, payments, date, note } = body ?? {};
+  // Optional settlement discount: lowers the party balance, moves no money.
+  const discount = round2(num(body?.discount));
+  if (!['c', 'v'].includes(kind) || typeof partyId !== 'string' || !partyId || !Array.isArray(payments) || payments.length > 2 || discount < 0 || (!payments.length && !(discount > 0))) {
+    throw Object.assign(new Error('Select a customer or supplier and enter a cash or bank amount.'), { status: 400 });
+  }
+  const rows = payments.map((p: any) => ({ accountId: String(p?.accountId ?? ''), amount: round2(num(p?.amount)) })).filter((p: any) => p.amount > 0);
+  if ((!rows.length && !(discount > 0)) || rows.some((p: any) => !p.accountId) || (note !== undefined && note !== null && (typeof note !== 'string' || note.length > 500))) {
+    throw Object.assign(new Error('Enter at least one valid cash or bank amount.'), { status: 400 });
+  }
+  return { kind, partyId, rows, discount, day: transactionDay(date), note: typeof note === 'string' && note.trim() ? note.trim() : null };
+}
+
+/**
+ * Saves one collection (customer) or payment (supplier) entry: up to one cash and one bank row plus an optional
+ * discount row. `reuse` hands back the numbers of an entry being edited, so the receipt and transaction IDs stay the same.
+ */
+async function createPartyEntry(t: TxClient, input: PartyEntryInput, reuse?: { paymentNos: string[]; transactionNos: string[]; discountNo?: string; linkId?: string | null }) {
+  const { kind, partyId, rows, discount, day, note } = input;
+  await lockAccounts(t, rows.map(p => p.accountId));
+  const accounts = await Promise.all(rows.map(p => t.moneyAccount.findUnique({ where: { id: p.accountId } })));
+  for (const account of accounts) {
+    if (!account?.active || !['cash', 'bank'].includes(account.type)) throw Object.assign(new Error('Choose an active cash or bank account.'), { status: 400 });
+  }
+  const isCustomer = kind === 'c';
+  const party = isCustomer
+    ? await t.customer.findUnique({ where: { id: partyId } })
+    : await t.vendor.findUnique({ where: { id: partyId } });
+  if (!party || party.deletedAt) throw Object.assign(new Error(isCustomer ? 'Customer not found' : 'Supplier not found'), { status: 400 });
+  if (discount > 0) {
+    await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`party-discount:${kind}:${partyId}`}))`;
+    // A discount may only settle what is still owed after this entry's cash and bank amounts.
+    const [invoices, paid] = isCustomer
+      ? await Promise.all([t.sale.aggregate({ where: { customerId: partyId }, _sum: { total: true } }), t.customerPayment.aggregate({ where: { customerId: partyId, active: true }, _sum: { amount: true } })])
+      : await Promise.all([t.purchase.aggregate({ where: { vendorId: partyId }, _sum: { total: true } }), t.vendorPayment.aggregate({ where: { vendorId: partyId, active: true }, _sum: { amount: true } })]);
+    const opening = isCustomer ? (party as { openingDue: number }).openingDue : (party as { openingPayable: number }).openingPayable;
+    const due = round2(opening + (invoices._sum.total ?? 0) - (paid._sum.amount ?? 0));
+    const remaining = round2(due - rows.reduce((sum, p) => sum + p.amount, 0));
+    if (discount > remaining) {
+      throw Object.assign(new Error(`Discount cannot be more than the remaining balance (${Math.max(0, remaining).toFixed(2)}).`), { status: 400, code: 'DISCOUNT_EXCEEDS_DUE', remaining: Math.max(0, remaining) });
+    }
+  }
+  if (!isCustomer) {
+    const totals = new Map<string, number>();
+    rows.forEach(p => totals.set(p.accountId, round2((totals.get(p.accountId) ?? 0) + p.amount)));
+    for (const [accountId, amount] of totals) {
+      if (round2(await accountBalance(t, accountId)) < amount) throw Object.assign(new Error('Not enough money in this account'), { status: 400, code: 'PAYMENT_FUNDS' });
+    }
+  }
+  // An edited entry that was taken with a sale or purchase stays linked to that invoice.
+  const link = reuse?.linkId ?? null;
+  const created: { id: string; paymentNo: string; amount: number; accountId: string }[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i], account = accounts[i]!;
+    const paymentNo = reuse?.paymentNos[i] ?? await nextPaymentNo(t, isCustomer ? 'received' : 'payment');
+    const payment = isCustomer
+      ? await t.customerPayment.create({ data: { paymentNo, customerId: partyId, saleId: link, amount: row.amount, date: day, note } })
+      : await t.vendorPayment.create({ data: { paymentNo, vendorId: partyId, purchaseId: link, amount: row.amount, date: day, note } });
+    // A supplier payment of a purchase keeps its money under that purchase (the same shape purchase edit writes),
+    // so the purchase's cash/bank columns, edit and delete keep finding it.
+    const source = !isCustomer && link
+      ? { sourceType: 'purchase' as const, sourceId: `${link}:${payment.id}` }
+      : { sourceType: isCustomer ? 'customerPayment' as const : 'vendorPayment' as const, sourceId: payment.id };
+    await recordMovement(t, { accountId: account.id, method: account.type, direction: isCustomer ? 'in' : 'out', amount: row.amount, date: day, ...source, note });
+    const keepTxn = reuse?.transactionNos[i];
+    if (keepTxn) await t.moneyMovement.update({ where: { sourceType_sourceId: source }, data: { transactionNo: keepTxn } });
+    created.push({ id: payment.id, paymentNo, amount: row.amount, accountId: account.id });
+  }
+  let discountRow: { id: string; paymentNo: string; amount: number } | null = null;
+  if (discount > 0) {
+    const paymentNo = reuse?.discountNo ?? await nextPaymentNo(t, isCustomer ? 'received' : 'payment');
+    const data = { paymentNo, amount: discount, date: day, note, isDiscount: true };
+    const row = isCustomer
+      ? await t.customerPayment.create({ data: { ...data, customerId: partyId, saleId: link } })
+      : await t.vendorPayment.create({ data: { ...data, vendorId: partyId, purchaseId: link } });
+    discountRow = { id: row.id, paymentNo, amount: discount };
+  }
+  await syncPartyInvoices(isCustomer ? 'sale' : 'purchase', partyId, t);
+  return { payments: created, discount: discountRow };
+}
+
+/**
+ * Removes a saved collection or payment entry (its cash, bank and discount rows and their money movements).
+ * Payments taken with a sale or purchase qualify too and keep their invoice link when re-saved; payments made by a
+ * return or a transport contra are changed through that return or invoice.
+ */
+async function removePartyEntry(t: TxClient, kind: 'c' | 'v', ids: unknown) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 3 || ids.some(id => typeof id !== 'string' || !id)) throw Object.assign(new Error('Select a saved entry.'), { status: 400 });
+  const isCustomer = kind === 'c';
+  const rows: { id: string; paymentNo: string; partyId: string | null; linkId: string | null; linked: boolean; isDiscount: boolean; note: string | null; amount: number; createdAt: Date }[] = isCustomer
+    ? (await t.customerPayment.findMany({ where: { id: { in: ids as string[] }, active: true } })).map(p => ({ id: p.id, paymentNo: p.paymentNo, partyId: p.customerId, linkId: p.saleId, linked: Boolean(p.returnId), isDiscount: p.isDiscount, note: p.note, amount: p.amount, createdAt: p.createdAt }))
+    : (await t.vendorPayment.findMany({ where: { id: { in: ids as string[] }, active: true } })).map(p => ({ id: p.id, paymentNo: p.paymentNo, partyId: p.vendorId, linkId: p.purchaseId, linked: Boolean(p.returnId), isDiscount: p.isDiscount, note: p.note, amount: p.amount, createdAt: p.createdAt }));
+  if (rows.length !== ids.length) throw Object.assign(new Error('This entry was not found. Refresh and try again.'), { status: 404 });
+  const partyId = rows[0].partyId;
+  if (!partyId || rows.some(r => r.partyId !== partyId)) throw Object.assign(new Error('These rows do not belong to one entry.'), { status: 400 });
+  if (rows.some(r => r.linked || (r.note ?? '').includes('[[TRANSPORT'))) {
+    throw Object.assign(new Error(isCustomer ? 'This payment was saved with a return or transport. Change it from there.' : 'This payment was saved with a purchase invoice or return. Change it from there.'), { status: 409, code: 'PAYMENT_LINKED' });
+  }
+  const links = [...new Set(rows.map(r => r.linkId))];
+  if (links.length > 1) throw Object.assign(new Error('These rows do not belong to one entry.'), { status: 400 });
+  rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  const sourceType = isCustomer ? 'customerPayment' : 'vendorPayment';
+  const movements = await t.moneyMovement.findMany({ where: { sourceType, sourceId: { in: rows.map(r => r.id) } } });
+  const moneyOf = new Map(movements.map(m => [m.sourceId, m]));
+  const purchaseId = !isCustomer ? links[0] : null;
+  if (purchaseId) {
+    // Money paid with a purchase is kept under the purchase: "<purchase>:<payment>" after an edit, otherwise
+    // "<purchase>" or "<purchase>:<n>" in the order the payments were saved.
+    const purMoves = await t.moneyMovement.findMany({ where: { sourceType: 'purchase', active: true, OR: [{ sourceId: purchaseId }, { sourceId: { startsWith: `${purchaseId}:` } }] }, orderBy: { createdAt: 'asc' } });
+    const purPays = (await t.vendorPayment.findMany({ where: { purchaseId, returnId: null, active: true, isDiscount: false }, orderBy: { createdAt: 'asc' } }))
+      .filter(p => p.amount > 0 && !(p.note ?? '').includes('[[TRANSPORT'));
+    const exact = new Set<string>();
+    for (const p of purPays) {
+      const m = purMoves.find(x => x.sourceId === `${purchaseId}:${p.id}`);
+      if (m) { exact.add(m.id); moneyOf.set(p.id, m); }
+    }
+    const spareMoves = purMoves.filter(m => !exact.has(m.id) && !purPays.some(p => m.sourceId === `${purchaseId}:${p.id}`));
+    const sparePays = purPays.filter(p => !moneyOf.has(p.id));
+    sparePays.forEach((p, i) => { if (spareMoves[i]) moneyOf.set(p.id, spareMoves[i]); });
+  }
+  for (const r of rows.filter(r => !r.isDiscount)) {
+    const m = moneyOf.get(r.id);
+    if (purchaseId && (!m || Math.abs(m.amount - r.amount) > 0.009)) {
+      throw Object.assign(new Error('The money of this payment could not be matched. Change it from the purchase invoice.'), { status: 409, code: 'PAYMENT_LINKED' });
+    }
+  }
+  const entryMoves = rows.map(r => moneyOf.get(r.id)).filter((m): m is NonNullable<typeof m> => Boolean(m));
+  const accountIds = [...new Set(entryMoves.map(m => m.moneyAccountId).filter((id): id is string => Boolean(id)))];
+  await lockAccounts(t, accountIds);
+  const before = new Map<string, number>();
+  for (const id of accountIds) before.set(id, round2(await accountBalance(t, id)));
+  await t.moneyMovement.deleteMany({ where: { id: { in: entryMoves.map(m => m.id) } } });
+  if (isCustomer) await t.customerPayment.deleteMany({ where: { id: { in: rows.map(r => r.id) } } });
+  else await t.vendorPayment.deleteMany({ where: { id: { in: rows.map(r => r.id) } } });
+  const moneyRows = rows.filter(r => !r.isDiscount);
+  const txnOf = (id: string) => moneyOf.get(id)?.transactionNo ?? '';
+  return {
+    partyId, before,
+    reuse: { paymentNos: moneyRows.map(r => r.paymentNo), transactionNos: moneyRows.map(r => txnOf(r.id)), discountNo: rows.find(r => r.isDiscount)?.paymentNo, linkId: links[0] },
+  };
+}
+
+/** Taking money back out of an account must not push it below zero (it may already be below zero from before). */
+async function assertAccountsNotOverdrawn(t: TxClient, before: Map<string, number>) {
+  for (const [id, was] of before) {
+    const now = round2(await accountBalance(t, id));
+    if (now < 0 && now < was) throw Object.assign(new Error('Not enough money in this account to reverse this entry.'), { status: 400, code: 'PAYMENT_FUNDS' });
+  }
+}
+
+const sendPartyEntryError = (res: Response, e: unknown, fallback: string) => {
+  const err = e as { status?: number; message?: string; code?: string; remaining?: number };
+  res.status(err.status ?? 500).json({ error: err.message ?? fallback, code: err.code, remaining: err.remaining });
+};
+
 tx.post('/party-payments/split', async (req: Request, res: Response) => {
   try {
-    const { kind, partyId, payments, date, note } = req.body ?? {};
-    // Optional settlement discount: lowers the party balance, moves no money.
-    const discount = round2(num(req.body?.discount));
-    if (!['c', 'v'].includes(kind) || typeof partyId !== 'string' || !partyId || !Array.isArray(payments) || payments.length > 2 || discount < 0 || (!payments.length && !(discount > 0))) {
-      return res.status(400).json({ error: 'Select a customer or supplier and enter a cash or bank amount.' });
-    }
-    const rows = payments.map((p: any) => ({ accountId: String(p?.accountId ?? ''), amount: round2(num(p?.amount)) })).filter((p: any) => p.amount > 0);
-    if ((!rows.length && !(discount > 0)) || rows.some((p: any) => !p.accountId) || (note !== undefined && (typeof note !== 'string' || note.length > 500))) {
-      return res.status(400).json({ error: 'Enter at least one valid cash or bank amount.' });
-    }
-    const day = transactionDay(date);
+    const input = partyEntryBody(req.body);
+    const result = await db.$transaction(t => createPartyEntry(t, input));
+    res.status(201).json(result);
+  } catch (e: unknown) { sendPartyEntryError(res, e, 'Could not save collection or payment'); }
+});
+
+// PUT /api/party-payments/entry { ids, kind, partyId, payments, discount?, date, note? }: replace a saved entry.
+tx.put('/party-payments/entry', async (req: Request, res: Response) => {
+  try {
+    const input = partyEntryBody(req.body);
     const result = await db.$transaction(async t => {
-      await lockAccounts(t, rows.map((p: any) => p.accountId));
-      const accounts = await Promise.all(rows.map((p: any) => t.moneyAccount.findUnique({ where: { id: p.accountId } })));
-      for (let i = 0; i < rows.length; i++) {
-        const account = accounts[i];
-        if (!account?.active || !['cash', 'bank'].includes(account.type)) throw Object.assign(new Error('Choose an active cash or bank account.'), { status: 400 });
+      const old = await removePartyEntry(t, input.kind, req.body?.ids);
+      if (old.reuse.linkId && old.partyId !== input.partyId) {
+        throw Object.assign(new Error('This payment was taken with an invoice, so it stays with that customer or supplier.'), { status: 400, code: 'PAYMENT_PARTY_LOCKED' });
       }
-      const isCustomer = kind === 'c';
-      const party = isCustomer
-        ? await t.customer.findUnique({ where: { id: partyId } })
-        : await t.vendor.findUnique({ where: { id: partyId } });
-      if (!party || party.deletedAt) throw Object.assign(new Error(isCustomer ? 'Customer not found' : 'Supplier not found'), { status: 400 });
-      if (discount > 0) {
-        await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`party-discount:${kind}:${partyId}`}))`;
-        // A discount may only settle what is still owed after this entry's cash and bank amounts.
-        const [invoices, paid] = isCustomer
-          ? await Promise.all([t.sale.aggregate({ where: { customerId: partyId }, _sum: { total: true } }), t.customerPayment.aggregate({ where: { customerId: partyId, active: true }, _sum: { amount: true } })])
-          : await Promise.all([t.purchase.aggregate({ where: { vendorId: partyId }, _sum: { total: true } }), t.vendorPayment.aggregate({ where: { vendorId: partyId, active: true }, _sum: { amount: true } })]);
-        const opening = isCustomer ? (party as { openingDue: number }).openingDue : (party as { openingPayable: number }).openingPayable;
-        const due = round2(opening + (invoices._sum.total ?? 0) - (paid._sum.amount ?? 0));
-        const remaining = round2(due - rows.reduce((sum: number, p: any) => sum + p.amount, 0));
-        if (discount > remaining) {
-          throw Object.assign(new Error(`Discount cannot be more than the remaining balance (${Math.max(0, remaining).toFixed(2)}).`), { status: 400, code: 'DISCOUNT_EXCEEDS_DUE', remaining: Math.max(0, remaining) });
+      if (old.reuse.linkId) {
+        // Still a payment of that sale: no discount (that belongs on the invoice) and never more than the invoice total.
+        if (input.discount > 0 || old.reuse.discountNo) throw Object.assign(new Error('Add a discount from the invoice, not to its payment.'), { status: 400, code: 'SALE_PAYMENT_DISCOUNT' });
+        if (!input.rows.length) throw Object.assign(new Error('Enter a cash or bank amount.'), { status: 400 });
+        const linkId = old.reuse.linkId;
+        const [invoice, others] = input.kind === 'c'
+          ? await Promise.all([t.sale.findUnique({ where: { id: linkId }, select: { total: true } }), t.customerPayment.aggregate({ where: { saleId: linkId, returnId: null, active: true }, _sum: { amount: true } })])
+          : await Promise.all([t.purchase.findUnique({ where: { id: linkId }, select: { total: true } }), t.vendorPayment.aggregate({ where: { purchaseId: linkId, returnId: null, active: true }, _sum: { amount: true } })]);
+        const room = round2((invoice?.total ?? 0) - (others._sum.amount ?? 0));
+        if (round2(input.rows.reduce((sum, r) => sum + r.amount, 0)) > room) {
+          throw Object.assign(new Error(`An invoice payment cannot be more than the invoice still owes (${Math.max(0, room).toFixed(2)}).`), { status: 400, code: 'SALE_PAYMENT_OVER', remaining: Math.max(0, room) });
         }
       }
-      if (!isCustomer) {
-        const totals = new Map<string, number>();
-        rows.forEach((p: any) => totals.set(p.accountId, round2((totals.get(p.accountId) ?? 0) + p.amount)));
-        for (const [accountId, amount] of totals) {
-          if (round2(await accountBalance(t, accountId)) < amount) throw Object.assign(new Error('Not enough money in this account'), { status: 400, code: 'PAYMENT_FUNDS' });
-        }
-      }
-      const created: { id: string; paymentNo: string; amount: number; accountId: string }[] = [];
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i], account = accounts[i]!;
-        const paymentNo = await nextPaymentNo(t, kind === 'c' ? 'received' : 'payment');
-        const payment = isCustomer
-          ? await t.customerPayment.create({ data: { paymentNo, customerId: partyId, amount: row.amount, date: day, note: note?.trim() || null } })
-          : await t.vendorPayment.create({ data: { paymentNo, vendorId: partyId, amount: row.amount, date: day, note: note?.trim() || null } });
-        await recordMovement(t, { accountId: account.id, method: account.type, direction: isCustomer ? 'in' : 'out', amount: row.amount, date: day, sourceType: isCustomer ? 'customerPayment' : 'vendorPayment', sourceId: payment.id, note: note?.trim() || null });
-        created.push({ id: payment.id, paymentNo, amount: row.amount, accountId: account.id });
-      }
-      let discountRow: { id: string; paymentNo: string; amount: number } | null = null;
-      if (discount > 0) {
-        const paymentNo = await nextPaymentNo(t, kind === 'c' ? 'received' : 'payment');
-        const data = { paymentNo, amount: discount, date: day, note: note?.trim() || null, isDiscount: true };
-        const row = isCustomer
-          ? await t.customerPayment.create({ data: { ...data, customerId: partyId } })
-          : await t.vendorPayment.create({ data: { ...data, vendorId: partyId } });
-        discountRow = { id: row.id, paymentNo, amount: discount };
-      }
-      await syncPartyInvoices(isCustomer ? 'sale' : 'purchase', partyId, t);
-      return { created, discountRow };
+      if (old.partyId !== input.partyId) await syncPartyInvoices(input.kind === 'c' ? 'sale' : 'purchase', old.partyId, t);
+      const saved = await createPartyEntry(t, input, old.reuse);
+      await assertAccountsNotOverdrawn(t, old.before);
+      return saved;
     });
-    res.status(201).json({ payments: result.created, discount: result.discountRow });
-  } catch (e: unknown) {
-    const err = e as { status?: number; message?: string; code?: string; remaining?: number };
-    res.status(err.status ?? 500).json({ error: err.message ?? 'Could not save collection or payment', code: err.code, remaining: err.remaining });
-  }
+    res.json(result);
+  } catch (e: unknown) { sendPartyEntryError(res, e, 'Could not update the entry'); }
+});
+
+// DELETE /api/party-payments/entry { kind, ids }: remove a saved entry and its money movements.
+tx.delete('/party-payments/entry', async (req: Request, res: Response) => {
+  try {
+    const kind = req.body?.kind;
+    if (kind !== 'c' && kind !== 'v') return res.status(400).json({ error: 'Invalid entry kind' });
+    await db.$transaction(async t => {
+      const old = await removePartyEntry(t, kind, req.body?.ids);
+      await syncPartyInvoices(kind === 'c' ? 'sale' : 'purchase', old.partyId, t);
+      await assertAccountsNotOverdrawn(t, old.before);
+    });
+    res.json({ deleted: true });
+  } catch (e: unknown) { sendPartyEntryError(res, e, 'Could not delete the entry'); }
 });
 
 // POST /api/customer-payments { customerId, amount, method, date?, note?, next? }
@@ -1382,6 +1520,8 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
       purchaseDirectMovements.set(purchaseId, entry);
     }
     if (m.sourceType === 'customerPayment' || m.sourceType === 'vendorPayment') paymentTransactionNo.set(m.sourceId, m.transactionNo);
+    // Purchase payments saved or edited after the purchase: "<purchase>:<payment id>".
+    if (m.sourceType === 'purchase' && m.sourceId.includes(':')) paymentTransactionNo.set(m.sourceId.slice(m.sourceId.indexOf(':') + 1), m.transactionNo);
   }
   // Concrete account of each money-in / money-out row, so payment history in
   // the Customer / Vendor detail can show which Bank & Cash account was used.
@@ -1393,6 +1533,7 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     const info = { accountId: m.moneyAccountId, accountName: accById.get(m.moneyAccountId) ?? '' };
     if (m.sourceType === 'customerPayment') inAccount.set(m.sourceId, info);
     if (m.sourceType === 'vendorPayment') outAccount.set(m.sourceId, info);
+    if (m.sourceType === 'purchase' && m.sourceId.includes(':')) outAccount.set(m.sourceId.slice(m.sourceId.indexOf(':') + 1), info);
   }
   // Invoice-level COGS from the stored per-line cost snapshots.
   const saleItems = await db.saleItem.findMany({ select: { saleId: true, cogs: true } });
@@ -1470,7 +1611,7 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     purchases: purchases.map(p => {
       const st = purSet.get(p.id);
       const breakdown = purchasePaymentBreakdown.get(p.id);
-      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, discount: p.discount, paymentNote: p.paymentNote, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [] };
+      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [] };
     }),
     customerPayments: customerPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), customerId: p.customerId ?? 'cash', amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, saleId: p.saleId ?? undefined, method: p.returnId ? undefined : (inMethod.get(`p:${p.id}`) ?? (p.saleId ? inMethod.get(`s:${p.saleId}`) : undefined)), accountId: p.returnId ? undefined : inAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : inAccount.get(p.id)?.accountName, isDiscount: p.isDiscount || undefined })),
     vendorPayments: vendorPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), vendorId: p.vendorId, amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, purchaseId: p.purchaseId ?? undefined, method: p.returnId ? undefined : (outMethod.get(p.id) ?? purchaseMethod.get(`vp:${p.id}`) ?? (p.purchaseId ? purchaseMethod.get(`p:${p.purchaseId}`) : undefined)), accountId: p.returnId ? undefined : outAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : outAccount.get(p.id)?.accountName, isDiscount: p.isDiscount || undefined })),

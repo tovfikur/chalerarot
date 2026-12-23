@@ -18,7 +18,7 @@ import {
   type PayrollMonthlyRes,
   type PayrollRecordRow,
 } from '../api';
-import { useApp } from '../store';
+import { useApp, today } from '../store';
 import { color, ListTable, Screen, useMoney } from '../ui';
 import { toBnDigits, toEnDigits } from '../bn';
 import { AppIcon, icons } from '../icons';
@@ -64,13 +64,7 @@ const monthlyPayrollTableCss = `
   }
 `;
 
-const todayISO = () => {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
+const todayISO = today;
 
 const makeRequestId = (prefix: string) =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -248,7 +242,8 @@ export function PayrollDashboard() {
   }, [isBn]);
   const errDialog = useCallback((_title: string, message: string) => showEntryError(lang, message), [lang]);
 
-  const now = useMemo(() => new Date(), []);
+  // Payroll month starts on the working date's month.
+  const now = useMemo(() => new Date(`${today()}T00:00:00`), []);
   const [month, setMonth] = useState<number>(now.getMonth() + 1);
   const [year, setYear] = useState<number>(now.getFullYear());
   const [activeTab, setActiveTab] = useState<SectionTab>('payroll');

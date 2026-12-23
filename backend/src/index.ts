@@ -20,6 +20,8 @@ import { accounting } from './routes/accounting';
 import { labour } from './routes/labour';
 import { payroll } from './routes/payroll';
 
+import { workDateStore } from './units';
+
 const app = express();
 const origins = (process.env.APP_ORIGINS ?? 'http://localhost:8081,http://127.0.0.1:8081,http://localhost:3001,http://127.0.0.1:3001').split(',');
 app.use((req, res, next) => {
@@ -31,6 +33,14 @@ app.use((req, res, next) => {
 });
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
+// The app's selected working date: every new entry and "today" figure in this request uses it.
+app.use((req, res, next) => {
+  const header = req.get('x-work-date');
+  const valid = typeof header === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(header)
+    && Number.isFinite(Date.parse(header)) && new Date(header).toISOString().slice(0, 10) === header;
+  if (!valid) { next(); return; }
+  workDateStore.run(header, () => next());
+});
 app.use('/api', activityLogger);
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));

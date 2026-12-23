@@ -360,3 +360,147 @@ test('saves and reloads product code, description, and unit through the database
   await page.getByTestId('view-product-p-new').click();
   await expect(page.getByTestId('product-details-description')).toHaveText('Updated product details');
 });
+
+test('sale invoice shows the gross total, then payments, discount and dues', async ({ page, context }) => {
+  const sale = { id: 's1', customerId: 'c1', invoiceNo: '1224', date: '2026-12-20', createdAt: '2026-12-20T08:06:00Z', total: 36300, paid: 15000, due: 21300, discount: 700, qtyKg: 1000, cogs: 0, profit: 0 };
+  const accounts = [{ id: 'cash1', name: 'Main Cash', type: 'cash', active: true, balance: 0 }, { id: 'bank1', name: 'Bank', type: 'bank', active: true, balance: 0 }];
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/status')) return route.fulfill({ json: { setup: false, user: { id: 'u1', name: 'Tester', phone: '', email: '', role: 'admin', active: true } } });
+    if (path.endsWith('/settings')) return route.fulfill({ json: { name: 'Test shop', phone: '', address: '', currency: 'BDT', language: 'bn' } });
+    if (path.endsWith('/bootstrap')) return route.fulfill({ json: { ...bootstrap, customers: [{ ...bootstrap.customers[0], opening: 5000 }], sales: [sale], moneyAccounts: accounts } });
+    if (path.endsWith('/sales/s1')) return route.fulfill({ json: {
+      ...sale, customer: { id: 'c1', name: 'Test customer', mobile: '' },
+      items: [{ productId: 'p1', productName: 'Test rice', unit: 'medium', enteredQty: 20, qtyKg: 1000, rate: 37 }],
+      payments: [{ id: 'x1', accountId: 'cash1', amount: 8000 }, { id: 'x2', accountId: 'bank1', amount: 5000 }, { id: 'x3', descriptionCode: 'transport', amount: 2000 }],
+    } });
+    if (path.endsWith('/reminders')) return route.fulfill({ json: { reminders: [] } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/');
+  await page.getByTestId('nav-sale').click();
+  await page.getByTestId('open-sales-history').click();
+  await page.getByText('1224', { exact: true }).first().click();
+  await expect(page.getByText('মোট ইনভয়েস বাকি').last()).toBeVisible();
+  const popup = context.waitForEvent('page');
+  await page.getByText('প্রিভিউ', { exact: true }).last().click();
+  const preview = await popup;
+  await expect(preview.locator('tfoot')).toContainText('৳৩৭,০০০');
+  await expect(preview.locator('.summary .row')).toHaveText([
+    'ক্যাশ পরিশোধ৳৮,০০০', 'ব্যাংক পরিশোধ৳৫,০০০', 'ছাড়৳৭০০', 'পরিবহন পেমেন্ট৳২,০০০', 'মোট ইনভয়েস বাকি৳২১,৩০০',
+    'পূর্বের মোট বাকি৳৫,০০০', 'সর্বমোট বাকি৳২৬,৩০০',
+  ]);
+});
+
+test('purchase invoice uses the sale layout and keeps other expense out of the dues', async ({ page, context }) => {
+  let savedPurchase: Record<string, unknown> | undefined;
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/status')) return route.fulfill({ json: { setup: false, user: { id: 'u1', name: 'Tester', phone: '', email: '', role: 'admin', active: true } } });
+    if (path.endsWith('/settings')) return route.fulfill({ json: { name: 'Test shop', phone: '', address: '', currency: 'BDT', language: 'bn' } });
+    if (path.endsWith('/bootstrap')) return route.fulfill({ json: { ...bootstrap, moneyAccounts: [{ id: 'cash1', name: 'Main Cash', type: 'cash', active: true, balance: 100000 }] } });
+    if (path.endsWith('/purchases') && route.request().method() === 'POST') {
+      savedPurchase = route.request().postDataJSON();
+      return route.fulfill({ json: { id: 'pur-1', invoiceNo: 'PUR-1', total: 5900 } });
+    }
+    if (path.endsWith('/reminders')) return route.fulfill({ json: { reminders: [] } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/');
+  await page.getByTestId('nav-purchase').click();
+  await page.getByLabel('Vendor code').fill('VEN-982');
+  await page.getByText('Test vendor').first().click();
+  await page.getByLabel('Product code 1').fill('RICE-001');
+  await page.getByLabel('Select product Test rice').click();
+  await page.getByLabel('Quantity 1').fill('2');
+  await page.getByLabel('Purchase rate 1').fill('3000');
+  await page.getByTestId('complete-invoice').click();
+  await page.getByLabel('Cash payment amount: Main Cash').fill('1000');
+  await page.getByLabel('Discount').fill('100');
+  await page.getByLabel('Other expense', { exact: true }).fill('250');
+  const popup = context.waitForEvent('page');
+  await page.getByTestId('preview-purchase-invoice').click();
+  const preview = await popup;
+  await expect(preview.locator('tfoot')).toContainText('৳৬,০০০');
+  await expect(preview.locator('.summary .row')).toHaveText([
+    'ক্যাশ পরিশোধ৳১,০০০', 'ছাড়৳১০০', 'অন্যান্য খরচ৳২৫০', 'মোট ইনভয়েস বাকি৳৪,৯০০', 'পূর্বের মোট বাকি৳০', 'সর্বমোট বাকি৳৪,৯০০',
+  ]);
+  await page.getByTestId('execute-invoice').click();
+  await expect.poll(() => savedPurchase).toBeTruthy();
+  expect(savedPurchase).toMatchObject({ discount: 100, otherExpense: 250, paid: 1000 });
+});
+
+test('sale overpayment shows the advance instead of previous and total due', async ({ page, context }) => {
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/status')) return route.fulfill({ json: { setup: false, user: { id: 'u1', name: 'Tester', phone: '', email: '', role: 'admin', active: true } } });
+    if (path.endsWith('/settings')) return route.fulfill({ json: { name: 'Test shop', phone: '', address: '', currency: 'BDT', language: 'bn' } });
+    if (path.endsWith('/bootstrap')) return route.fulfill({ json: { ...bootstrap, customers: [{ ...bootstrap.customers[0], opening: 105900 }], moneyAccounts: [{ id: 'cash1', name: 'Main Cash', type: 'cash', active: true, balance: 0 }] } });
+    if (path.endsWith('/reminders')) return route.fulfill({ json: { reminders: [] } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/');
+  await page.getByTestId('nav-sale').click();
+  await page.getByLabel('Customer code').fill('340');
+  await page.getByText('Test customer').first().click();
+  await page.getByLabel('Product code 1').fill('RICE-001');
+  await page.getByLabel('Select product Test rice').click();
+  await page.getByLabel('Quantity 1').fill('5');
+  await page.getByLabel('Sale rate 1').fill('1000');
+  await page.getByTestId('complete-invoice').click();
+  const cash = page.getByLabel('Cash payment amount: Main Cash');
+  const final = page.getByTestId('modal-final-balance');
+  await page.getByLabel('Discount').fill('100');
+  await cash.fill('4900');
+  const advance = page.getByTestId('modal-advance');
+  await expect(advance).toHaveText('অগ্রিম:৳০');
+  await expect(final).toHaveText('সর্বমোট বাকি:৳১০৫৯০০');
+  await expect(page.getByText('পূর্বের মোট বাকি:')).toBeVisible();
+  await cash.fill('7000');
+  await expect(advance).toHaveText('অগ্রিম:৳২১০০');
+  await expect(final).toHaveCount(0);
+  await expect(page.getByText('পূর্বের মোট বাকি:')).toHaveCount(0);
+  const popup = context.waitForEvent('page');
+  await page.getByTestId('preview-sale-invoice').click();
+  const preview = await popup;
+  await expect(preview.locator('.summary .row')).toHaveText([
+    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳০', 'অগ্রিম৳২,১০০',
+  ]);
+});
+
+test('purchase overpayment shows the advance instead of previous and total due', async ({ page, context }) => {
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/status')) return route.fulfill({ json: { setup: false, user: { id: 'u1', name: 'Tester', phone: '', email: '', role: 'admin', active: true } } });
+    if (path.endsWith('/settings')) return route.fulfill({ json: { name: 'Test shop', phone: '', address: '', currency: 'BDT', language: 'bn' } });
+    if (path.endsWith('/bootstrap')) return route.fulfill({ json: { ...bootstrap, vendors: [{ ...bootstrap.vendors[0], opening: 5000 }], moneyAccounts: [{ id: 'cash1', name: 'Main Cash', type: 'cash', active: true, balance: 100000 }] } });
+    if (path.endsWith('/reminders')) return route.fulfill({ json: { reminders: [] } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/');
+  await page.getByTestId('nav-purchase').click();
+  await page.getByLabel('Vendor code').fill('VEN-982');
+  await page.getByText('Test vendor').first().click();
+  await page.getByLabel('Product code 1').fill('RICE-001');
+  await page.getByLabel('Select product Test rice').click();
+  await page.getByLabel('Quantity 1').fill('2');
+  await page.getByLabel('Purchase rate 1').fill('3000');
+  await page.getByTestId('complete-invoice').click();
+  const cash = page.getByLabel('Cash payment amount: Main Cash');
+  const advance = page.getByTestId('modal-advance');
+  const final = page.getByTestId('modal-final-balance');
+  await page.getByLabel('Discount').fill('100');
+  await cash.fill('5900');
+  await expect(advance).toHaveText('অগ্রিম:৳০');
+  await expect(final).toHaveText('সর্বমোট বাকি:৳৫০০০');
+  await cash.fill('7000');
+  await expect(advance).toHaveText('অগ্রিম:৳১১০০');
+  await expect(final).toHaveCount(0);
+  await expect(page.getByText('পূর্বের মোট বাকি:')).toHaveCount(0);
+  const popup = context.waitForEvent('page');
+  await page.getByTestId('preview-purchase-invoice').click();
+  const preview = await popup;
+  await expect(preview.locator('.summary .row')).toHaveText([
+    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'অন্যান্য খরচ৳০', 'মোট ইনভয়েস বাকি৳০', 'অগ্রিম৳১,১০০',
+  ]);
+});

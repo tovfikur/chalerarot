@@ -13,6 +13,7 @@ import { PayrollDashboard } from './src/screens/PayrollDashboard';
 import { AppIcon, icons, TAB_ICON_SIZE, IconName } from './src/icons';
 import { useBreakpoint, useFs } from './src/responsive';
 import { EntryDialogHost } from './src/entryDialog';
+import { WorkDateChip } from './src/WorkDatePicker';
 
 const tabs: { r: string; k: Key; icon: IconName }[] = [
   { r: 'home', k: 'home', icon: icons.home },
@@ -87,7 +88,7 @@ function Shell() {
   const [inv, setInv] = useState<{ kind: 'sale' | 'purchase'; id: string } | null>(null);
   const [retView, setRetView] = useState<string | null>(null);
   const [partyFocus, setPartyFocus] = useState<{ kind: 'c' | 'v'; id: string } | null>(null);
-  const [transactionEdit, setTransactionEdit] = useState<{ kind: 'sale' | 'purchase'; id: string } | null>(null);
+  const [transactionEdit, setTransactionEdit] = useState<{ kind: 'sale' | 'purchase'; id: string; back?: string } | null>(null);
   const [returnFocus, setReturnFocus] = useState<{ kind: 'sale' | 'purchase'; id: string } | null>(null);
   const fd = useDateStr();
   const setRoute = (r: string) => {
@@ -102,9 +103,9 @@ function Shell() {
     }
   };
   const home = () => setRoute('home');
-  const editPartyTransaction = (kind: 'sale' | 'purchase', id: string) => { setTransactionEdit({ kind, id }); setRoute(kind); };
+  const editPartyTransaction = (kind: 'sale' | 'purchase', id: string, back?: string) => { setTransactionEdit({ kind, id, back }); setRoute(kind); };
   const finishPartyTransactionEdit = () => {
-    const returnRoute = transactionEdit?.kind === 'sale' ? 'customers' : 'vendors';
+    const returnRoute = transactionEdit?.back ?? (transactionEdit?.kind === 'sale' ? 'customers' : 'vendors');
     setTransactionEdit(null);
     setRoute(returnRoute);
   };
@@ -173,8 +174,8 @@ function Shell() {
     );
   }
   const body = {
-    home: <Home go={setRoute} />, sale: <Trade key="s" mode="sale" editId={transactionEdit?.kind === 'sale' ? transactionEdit.id : null} onEditDone={finishPartyTransactionEdit} />, purchase: <Trade key="p" mode="purchase" editId={transactionEdit?.kind === 'purchase' ? transactionEdit.id : null} onEditDone={finishPartyTransactionEdit} />, accounts: <Accounts go={setRoute} focus={focus} onFocusDone={() => setFocus(null)} />, more: <Settings />, settings: <Settings />,
-    customers: <Parties kind="c" focus={partyFocus?.kind === 'c' ? partyFocus.id : null} onFocusDone={() => setPartyFocus(null)} onReturn={() => setRoute('home')} onEditTransaction={editPartyTransaction} />, vendors: <Parties kind="v" focus={partyFocus?.kind === 'v' ? partyFocus.id : null} onFocusDone={() => setPartyFocus(null)} onReturn={() => setRoute('home')} onEditTransaction={editPartyTransaction} />, stock: <StockDashboard />, expense: <ExpenseDashboard go={setRoute} />, collect: <Money key="c" kind="c" done={() => setRoute('accounts')} />, pay: <Money key="v" kind="v" done={() => setRoute('accounts')} />, trash: <Trash />,
+    home: <Home go={setRoute} />, sale: <Trade key="s" mode="sale" editId={transactionEdit?.kind === 'sale' ? transactionEdit.id : null} onEditDone={finishPartyTransactionEdit} />, purchase: <Trade key="p" mode="purchase" editId={transactionEdit?.kind === 'purchase' ? transactionEdit.id : null} onEditDone={finishPartyTransactionEdit} />, accounts: <Accounts go={setRoute} onEditTransaction={(kind, id) => editPartyTransaction(kind, id, 'accounts')} focus={focus} onFocusDone={() => setFocus(null)} />, more: <Settings />, settings: <Settings />,
+    customers: <Parties kind="c" focus={partyFocus?.kind === 'c' ? partyFocus.id : null} onFocusDone={() => setPartyFocus(null)} onReturn={() => setRoute('home')} onEditTransaction={editPartyTransaction} />, vendors: <Parties kind="v" focus={partyFocus?.kind === 'v' ? partyFocus.id : null} onFocusDone={() => setPartyFocus(null)} onReturn={() => setRoute('home')} onEditTransaction={editPartyTransaction} />, stock: <StockDashboard />, expense: <ExpenseDashboard go={setRoute} />, collect: <Money key="c" kind="c" done={() => setRoute('accounts')} onEditTransaction={(kind, id) => editPartyTransaction(kind, id, 'collect')} />, pay: <Money key="v" kind="v" done={() => setRoute('accounts')} onEditTransaction={(kind, id) => editPartyTransaction(kind, id, 'pay')} />, trash: <Trash />,
     bank: <BankCash />, labour: <LabourAccounts />, payroll: <PayrollDashboard />,
   }[route];
   const openInv = (kind: 'sale' | 'purchase', id: string) => { closeSearch(); setInv({ kind, id }); };
@@ -406,6 +407,7 @@ function Shell() {
                 </View>
                 {!sidebarCollapsed && <View style={{ flex: 1, minWidth: 0 }}>
                   <Text numberOfLines={1} ellipsizeMode="tail" style={{ fontSize: 16, fontWeight: '700', color: '#FFFFFF', letterSpacing: 0.1 }}>{business.name}</Text>
+                  <WorkDateChip variant="sidebar" />
                 </View>}
               </View>
 
