@@ -96,7 +96,7 @@ export type SaleDetail = {
 };
 export type PurchaseDetail = {
   services?: ServiceLine[];
-  discount?: number | null; otherExpense?: number; paymentNote?: string | null;
+  discount?: number | null; otherExpense?: number; otherExpenseInTotal?: boolean; paymentNote?: string | null;
   id: string; invoiceNo?: string; date: string; createdAt: string;
   total: number; paid: number; due: number; status?: SettlementStatus; nextDate?: string;
   vendor: { id?: string; name: string; mobile: string }; items: TxnItem[];

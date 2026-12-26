@@ -625,11 +625,13 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   const numBank = paymentLines.filter(payment => payment.type === 'bank').reduce((sum, payment) => sum + payment.amount, 0);
   const numDiscount = parseNum(discount);
   const numOtherExpense = Math.max(0, parseNum(otherExpense));
+  // What the invoice is worth before discount: purchases also owe the supplier the other expense.
+  const invoiceValue = totalProductValue + (isSale ? 0 : numOtherExpense);
   const cashBankPaid = numCash + numBank;
   const totalPaid = cashBankPaid + (isSale ? numTransport : 0);
 
   // Customer-paid transport counts toward the invoice settlement, but is not shop cash.
-  const netInvoiceBalance = totalProductValue - totalPaid - numDiscount;
+  const netInvoiceBalance = invoiceValue - totalPaid - numDiscount;
   const invoiceDue = Math.max(0, netInvoiceBalance);
   // Money paid beyond this invoice, by the customer or to the supplier (return credit alone is not an advance).
   const overpaidAdvance = Math.round(Math.min(totalPaid, Math.max(0, -netInvoiceBalance)) * 100) / 100;
@@ -963,7 +965,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       return;
     }
     const labels = invoiceLabels(isSale);
-    const total = totalProductValue - numDiscount;
+    const total = invoiceValue - numDiscount;
     const lines = items.filter(item => item.name.trim() && parseNum(item.qty) !== 0).map(reviewLine);
     const invoiceDate = billDate.trim() || today();
     const paidEntries = [
@@ -979,7 +981,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       lines,
       quantityTotals: invoiceQuantityTotals(lines, n),
       paid: m(totalPaid + selectedAdvance),
-      ...tradeInvoiceSummary({ total, discount: numDiscount, otherExpense: isSale ? 0 : numOtherExpense, due: invoiceDue - selectedAdvance, previousDue: prevDue, currentDue: totalDue }, paidEntries, lang, mr, isSale ? [] : ['discount']),
+      ...tradeInvoiceSummary({ total, discount: numDiscount, otherExpense: isSale ? 0 : numOtherExpense, otherExpenseInTotal: true, due: invoiceDue - selectedAdvance, previousDue: prevDue, currentDue: totalDue }, paidEntries, lang, mr, !isSale),
       advanceSummary: overpaidAdvance > 0 ? { label: tx('অগ্রিম', 'Advance'), amount: mr(overpaidAdvance) } : undefined,
     };
     preview.document.write(buildInvoiceHTML(doc));
@@ -1025,8 +1027,8 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           lines,
           quantityTotals: invoiceQuantityTotals(lines, n),
           paid: m(paymentTotals.paid),
-          ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSaleKind ? 0 : pd.otherExpense, due: paymentTotals.due, previousDue, currentDue },
-            savedInvoicePaidEntries(d, moneyAccounts), lang, mr, isSaleKind ? [] : ['discount']),
+          ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSaleKind ? 0 : pd.otherExpense, otherExpenseInTotal: !isSaleKind && pd.otherExpenseInTotal, due: paymentTotals.due, previousDue, currentDue },
+            savedInvoicePaidEntries(d, moneyAccounts), lang, mr, !isSaleKind),
           next: d.nextDate,
           extra: belowCostLoss > 0 ? [{
             label: tx('ক্রয়দরের নিচে বিক্রির লোকসান', 'Loss on below-cost items'),
@@ -1095,7 +1097,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
     }
 
     // Default cash receive (sale) or cash payment (purchase) to the exact invoice amount
-    const invoiceAmt = Math.max(0, Math.round(totalProductValue - numTransport - numDiscount));
+    const invoiceAmt = Math.max(0, Math.round(invoiceValue - numTransport - numDiscount));
     const hasEnteredPaymentAmount = Object.values(paymentAmounts).some(value => value.trim() !== '');
     if (!editId && !hasEnteredPaymentAmount) {
       const defaultPaymentAccount = paymentAccounts.find(account => account.type === 'cash') ?? paymentAccounts[0];
@@ -1103,7 +1105,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
     }
 
     setReviewSplitOpen(true);
-  }, [items, isSale, selectedPartyId, parties, t, lang, products, totalProductValue, numTransport, numDiscount, editId, editPaymentUnsupported, tx, paymentAccounts, paymentAmounts, showFormError, hasUncalculatedLineExpression]);
+  }, [items, isSale, selectedPartyId, parties, t, lang, products, invoiceValue, numTransport, numDiscount, editId, editPaymentUnsupported, tx, paymentAccounts, paymentAmounts, showFormError, hasUncalculatedLineExpression]);
 
   // Final submission handler that creates the invoice
   const executeTransaction = useCallback(async (printWin?: any) => {
@@ -2818,7 +2820,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                     {/* 1. TOTAL INVOICE VALUE */}
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#F8FAFC', paddingVertical: 10, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1.5, borderColor: '#E2E8F0', marginBottom: 10 }}>
                       <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E293B' }}>{tx('মোট ইনভয়েস মূল্য:', 'Invoice total:')}</Text>
-                      <Text testID="modal-invoice-total" style={{ fontSize: 18, fontWeight: '900', color: '#0F172A' }}>৳{localeDigits(String(Math.round(totalProductValue + (isSale ? 0 : numOtherExpense))), lang)}</Text>
+                      <Text testID="modal-invoice-total" style={{ fontSize: 18, fontWeight: '900', color: '#0F172A' }}>৳{localeDigits(String(Math.round(invoiceValue)), lang)}</Text>
                     </View>
 
                     {/* Every active cash and bank account gets its own payment amount. */}
@@ -2835,13 +2837,13 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                           </Text>
                           {isCash && account.id === defaultCashAccount?.id ? <TouchableOpacity
                             onPress={() => {
-                              const invoiceAmt = Math.max(0, Math.round(totalProductValue - numTransport - numDiscount));
+                              const invoiceAmt = Math.max(0, Math.round(invoiceValue - numTransport - numDiscount));
                               setPaymentAmounts(previous => ({ ...previous, [account.id]: String(invoiceAmt) }));
                             }}
                             style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: '#E0F2FE', borderWidth: 1, borderColor: '#BAE6FD' }}
                           >
                             <Text style={{ fontSize: 11, fontWeight: '700', color: '#0369A1' }}>
-                          {tx('পরিবহন পেমেন্টের পর নগদ গ্রহণ', 'Cash to receive after transport payment')} (৳{lang === 'bn' ? toBnDigits(String(Math.max(0, Math.round(totalProductValue - numTransport - numDiscount)))) : Math.max(0, Math.round(totalProductValue - numTransport - numDiscount))})
+                          {tx('পরিবহন পেমেন্টের পর নগদ গ্রহণ', 'Cash to receive after transport payment')} (৳{lang === 'bn' ? toBnDigits(String(Math.max(0, Math.round(invoiceValue - numTransport - numDiscount)))) : Math.max(0, Math.round(invoiceValue - numTransport - numDiscount))})
                             </Text>
                           </TouchableOpacity> : null}
                         </View>
@@ -2906,7 +2908,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       />
                     </View>
 
-                    {/* Memo-only amount: saved and printed, not calculated */}
+                    {/* Owed to the supplier on top of the products */}
                     {!isSale ? <View style={{ marginBottom: 10 }}>
                       <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569', marginBottom: 3 }}>{tx('অন্যান্য খরচ (৳):', 'Other expense (৳):')}</Text>
                       <TextInput

@@ -3674,8 +3674,8 @@ function useInvoice() {
       lines,
       quantityTotals: invoiceQuantityTotals(lines, n),
       paid: m(paymentTotals.paid),
-      ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSale ? 0 : pd.otherExpense, due: paymentTotals.due, previousDue: partySnapshot?.previousDue, currentDue },
-        savedInvoicePaidEntries(d, moneyAccounts), lang, mr, isSale ? [] : ['discount']),
+      ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSale ? 0 : pd.otherExpense, otherExpenseInTotal: !isSale && pd.otherExpenseInTotal, due: paymentTotals.due, previousDue: partySnapshot?.previousDue, currentDue },
+        savedInvoicePaidEntries(d, moneyAccounts), lang, mr, !isSale),
       payments: (d.payments ?? []).map(payment => ({
         transactionId: payment.transactionNo ?? payment.paymentNo ?? payment.id,
         date: payment.date ? fd(payment.date) : undefined,
@@ -3892,9 +3892,11 @@ export function InvoiceModal({ kind, id, onClose, onReturn, onBack, onEdit }: {
             {doc.itemizedSummary ? (
               <>
                 {doc.paidRows?.map(row => <Row key={row.label} left={row.label} right={row.amount} />)}
-                <Row left={doc.labels.totalDue} right={doc.due} neg />
-                {doc.balanceSummary ? <Row left={doc.labels.previousDue} right={doc.balanceSummary.previousDue} /> : null}
-                {doc.balanceSummary ? <Row left={doc.labels.currentDue} right={doc.balanceSummary.currentDue} neg /> : null}
+                {doc.due ? <Row left={doc.labels.totalDue} right={doc.due} neg /> : null}
+                {doc.advanceSummary ? <Row left={doc.advanceSummary.label} right={doc.advanceSummary.amount} /> : <>
+                  {doc.balanceSummary?.previousDue ? <Row left={doc.labels.previousDue} right={doc.balanceSummary.previousDue} /> : null}
+                  {doc.balanceSummary?.currentDue ? <Row left={doc.labels.currentDue} right={doc.balanceSummary.currentDue} neg /> : null}
+                </>}
               </>
             ) : (
               <>

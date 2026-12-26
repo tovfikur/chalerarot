@@ -384,11 +384,12 @@ async function editPurchase(req: Request, res: Response) {
       const services = await resolveServiceLines(t, req.body.services ?? old.services, old.services.map(s => s.serviceId));
       await t.invoiceService.deleteMany({ where: { purchaseId: old.id } });
       assertServiceTotal(services.net, total + services.net);
-      total = round2(total + services.net);
+      const extra = Math.max(0, round2(num(otherExpense, old.otherExpense)));
+      total = round2(total + services.net + extra);
       const discount = Math.min(total, Math.max(0, round2(num(req.body.discount, old.discount ?? 0))));
       total = round2(total - discount);
       const cappedPay = Math.min(pay, total); const due = round2(total - cappedPay);
-      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, discount, otherExpense: Math.max(0, round2(num(otherExpense, old.otherExpense))), paymentNote: paymentNote ?? null, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems }, services: { create: services.lines } } });
+      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, discount, otherExpense: extra, otherExpenseInTotal: true, paymentNote: paymentNote ?? null, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems }, services: { create: services.lines } } });
       const postPayment = async (amount: number, acc: any) => {
         const payment = await t.vendorPayment.create({ data: { paymentNo: await nextPaymentNo(t), vendorId: vendor.id, purchaseId: old.id, amount, date: day, note: paymentNote ?? null } });
         await recordMovement(t, { accountId: acc.id, method: acc.type, direction: 'out', amount, date: day, sourceType: 'purchase', sourceId: `${old.id}:${payment.id}`, note: paymentNote ?? old.invoiceNo });
@@ -955,7 +956,7 @@ tx.get('/purchases/:id', async (req: Request, res: Response) => {
   const displayPaid = Math.min(netTotal, Math.max(0, round2(st?.paid ?? p.paid)));
   const displayDue = Math.max(0, round2(st?.due ?? (netTotal - displayPaid)));
   res.json({
-    id: p.id, invoiceNo: p.invoiceNo, date: p.date, createdAt: p.createdAt, discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote,
+    id: p.id, invoiceNo: p.invoiceNo, date: p.date, createdAt: p.createdAt, discount: p.discount, otherExpense: p.otherExpense, otherExpenseInTotal: p.otherExpenseInTotal, paymentNote: p.paymentNote,
     total: returnTotal > 0 ? netTotal : p.total,
     paid: returnTotal > 0 ? displayPaid : (st?.paid ?? p.paid),
     due: returnTotal > 0 ? displayDue : (st?.due ?? p.due),
@@ -1090,7 +1091,8 @@ tx.post('/purchases', async (req: Request, res: Response) => {
 
       const services = await resolveServiceLines(t, req.body.services);
       assertServiceTotal(services.net, totalPos + services.net);
-      totalPos = round2(totalPos + services.net);
+      const extra = Math.max(0, round2(num(otherExpense)));
+      totalPos = round2(totalPos + services.net + extra);
       const discount = Math.min(totalPos, Math.max(0, round2(num(req.body.discount))));
       const grossTotal = round2(totalPos - discount);
       const netInvoiceTotal = Math.max(0, round2(grossTotal - returnTotalAmount));
@@ -1112,7 +1114,7 @@ tx.post('/purchases', async (req: Request, res: Response) => {
       const pur = await t.purchase.create({
         data: {
           id: purchaseId,
-          vendorId: String(vendorId), date: day, discount, otherExpense: Math.max(0, round2(num(otherExpense))), paymentNote: paymentNote ?? null,
+          vendorId: String(vendorId), date: day, discount, otherExpense: extra, otherExpenseInTotal: true, paymentNote: paymentNote ?? null,
           total: grossTotal,
           paid: cappedPayP,
           due,

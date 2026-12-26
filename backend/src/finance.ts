@@ -12,8 +12,8 @@ import { todayStr } from './units';
  *   Net Profit    = Gross Profit - Expenses - Other income/expense
  *   (settlement discounts: allowed to customers is an expense, received
  *    from suppliers is income; both are in Other income/expense)
- *   (service lines on sales are part of Sales; service lines on purchases are
- *    not stock, so they go to Other income/expense)
+ *   (service lines on sales are part of Sales; service lines and
+ *    other expense on purchases are not stock, so they go to Other income/expense)
  *
  * Sale costs and returned costs come from their dated inventory transactions,
  * including any negative-stock cost corrections. StockMovement remains the
@@ -101,7 +101,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
     db.sale.findMany({ where: { date: inRange }, select: { total: true } }),
     db.saleItem.findMany({ where: { sale: { date: inRange } }, select: { cogs: true } }),
     db.productReturn.findMany({ where: { date: inRange }, select: { kind: true, totalAmount: true, items: { select: { cogs: true } } } }),
-    db.purchase.findMany({ where: { date: inRange }, select: { total: true } }),
+    db.purchase.findMany({ where: { date: inRange }, select: { total: true, otherExpense: true, otherExpenseInTotal: true } }),
     db.expense.findMany({ where: { date: inRange, deletedAt: null }, select: { amount: true, capitalized: true } }),
     db.purchaseItem.findMany({ where: { OR: [{ otherCost: { gt: 0 } }, { transportCost: { gt: 0 } }] }, select: { id: true, otherCost: true, transportCost: true, qtyKg: true, purchase: { select: { date: true } }, product: { select: { mediumBagKg: true } } } }),
     inventoryValueAt(start, false),
@@ -157,7 +157,8 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
   // increase profit); expense is positive (subtracted below to reduce profit).
   const otherIncomeExpense = round2(journalLines.reduce((total, line) => total + (
     line.account.type === 'income' || line.account.type === 'expense' ? line.debit - line.credit : 0
-  ), 0) + salesDiscount - purchaseDiscount + sum(purchaseServices.map(s => s.amount)));
+  ), 0) + salesDiscount - purchaseDiscount + sum(purchaseServices.map(s => s.amount))
+    + sum(purchases.map(p => p.otherExpenseInTotal ? p.otherExpense : 0)));
   const netProfit = round2(grossProfit - expense - otherIncomeExpense);
 
   return {

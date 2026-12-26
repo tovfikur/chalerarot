@@ -168,7 +168,8 @@ model Purchase {
   vendorId String
   vendor   Vendor  @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   discount Float?
-  otherExpense Float @default(0) // memo only: shown on the invoice, never part of total/due/stock cost
+  otherExpense Float @default(0) // owed to the supplier with the invoice; an expense, never stock cost
+  otherExpenseInTotal Boolean @default(false) // false only on older purchases, whose total left it out
   paymentNote String?
   date     String // YYYY-MM-DD
   total    Float

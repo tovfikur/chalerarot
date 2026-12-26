@@ -425,9 +425,11 @@ async function deriveJournalRows(from: string, to: string) {
   }
   for (const p of purchases) {
     const ref = p.invoiceNo ?? p.id;
-    // Service lines are part of the payable but never of stock.
+    // Service lines and other expense are part of the payable but never of stock.
     const serviceNet = round2(p.services.reduce((total, s) => total + s.amount, 0));
-    add(p.date, ref, 'Inventory', 'Purchase at invoice cost', round2(p.total - serviceNet), 0);
+    const otherExpense = p.otherExpenseInTotal ? p.otherExpense : 0;
+    add(p.date, ref, 'Inventory', 'Purchase at invoice cost', round2(p.total - serviceNet - otherExpense), 0);
+    add(p.date, ref, 'Other income/expenses', 'Purchase other expense', otherExpense, 0);
     if (serviceNet) add(p.date, ref, 'Other income/expenses', 'Purchase services', Math.max(0, serviceNet), Math.max(0, -serviceNet));
     add(p.date, ref, 'Accounts payable', 'Purchase invoice', 0, p.total);
     const advanceApplied = advancePostings.purchaseAdvanceApplied.get(p.id) ?? 0;

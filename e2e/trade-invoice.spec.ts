@@ -392,7 +392,7 @@ test('sale invoice shows the gross total, then payments, discount and dues', asy
   ]);
 });
 
-test('purchase invoice uses the sale layout and keeps other expense out of the dues', async ({ page, context }) => {
+test('purchase invoice uses the sale layout and adds other expense to the dues', async ({ page, context }) => {
   let savedPurchase: Record<string, unknown> | undefined;
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
@@ -426,8 +426,15 @@ test('purchase invoice uses the sale layout and keeps other expense out of the d
   await expect(preview.locator('tfoot tr')).toHaveText(['মোট২১০০৳৬,০০০', 'অন্যান্য খরচ৳২৫০', 'মোট৳৬,২৫০']);
   if (process.env.SHOT_DIR) await preview.screenshot({ path: `${process.env.SHOT_DIR}/purchase-preview.png` });
   await expect(preview.locator('.summary .row')).toHaveText([
-    'ক্যাশ পরিশোধ৳১,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳৪,৯০০', 'পূর্বের মোট বাকি৳০', 'সর্বমোট বাকি৳৪,৯০০',
+    'ক্যাশ পরিশোধ৳১,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳৫,১৫০', 'সর্বমোট বাকি৳৫,১৫০',
   ]);
+  await preview.close();
+  // Paying the total less the discount settles it: no due rows and no advance.
+  await page.getByLabel('Cash payment amount: Main Cash').fill('6150');
+  const settledPopup = context.waitForEvent('page');
+  await page.getByTestId('preview-purchase-invoice').click();
+  await expect((await settledPopup).locator('.summary .row')).toHaveText(['ক্যাশ পরিশোধ৳৬,১৫০', 'ছাড়৳১০০']);
+  await page.getByLabel('Cash payment amount: Main Cash').fill('1000');
   await page.getByTestId('execute-invoice').click();
   await expect.poll(() => savedPurchase).toBeTruthy();
   expect(savedPurchase).toMatchObject({ discount: 100, otherExpense: 250, paid: 1000 });
@@ -504,6 +511,6 @@ test('purchase overpayment shows the advance instead of previous and total due',
   await page.getByTestId('preview-purchase-invoice').click();
   const preview = await popup;
   await expect(preview.locator('.summary .row')).toHaveText([
-    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳০', 'অগ্রিম৳১,১০০',
+    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'অগ্রিম৳১,১০০',
   ]);
 });

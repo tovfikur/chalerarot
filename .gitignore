@@ -13,6 +13,7 @@ backend/prisma/migrations/*
 !backend/prisma/migrations/20261221160000_purchase_other_expense/
 !backend/prisma/migrations/20261226150000_service_items/
 !backend/prisma/migrations/20261226180000_salary_changes/
+!backend/prisma/migrations/20261226190000_purchase_other_expense_in_total/
 backend/prisma/seed-users.ts
 
 # Build artifacts
