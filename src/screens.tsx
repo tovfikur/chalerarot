@@ -6,8 +6,8 @@ import { Card, Title, Muted, Btn, Field, RequiredLabel, Chips, Row, Empty, Scree
 import { AppIcon, icons } from './icons';
 import { RGrid, TwoPanel, FormGrid, useFs, useBreakpoint } from './responsive';
 import { SearchToggle, SearchableSelect, SearchDropdown, NoResult, matchProduct, matchParty, codeStartsWith } from './search';
-import { api, ApiError, type TxnPayment, type SettlementStatus, DetailItem, RecvDetail, PayDetail, TrashItem, SaleDetail, PurchaseDetail, ReturnDetail, ReturnableTxn, type AccountType, type Expense, type MoneyBalance, type MoneyMethod, type MoneyMovementRow, type ChartAccountRow, type SavedJournalEntry, type JournalWrite } from './api';
-import { unitDetail, savedInvoicePaidEntries, tradeInvoiceSummary, invoiceProductColumns, invoiceQuantityTotals, fmtTime, buildInvoiceText, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription, InvData, UnitNames } from './invoice';
+import { api, ApiError, type TxnPayment, type SettlementStatus, DetailItem, RecvDetail, PayDetail, TrashItem, SaleDetail, PurchaseDetail, ReturnDetail, ReturnableTxn, type ServiceLine, type AccountType, type Expense, type MoneyBalance, type MoneyMethod, type MoneyMovementRow, type ChartAccountRow, type SavedJournalEntry, type JournalWrite } from './api';
+import { unitDetail, savedInvoicePaidEntries, tradeInvoiceSummary, invoiceProductColumns, invoiceQuantityTotals, fmtTime, buildInvoiceText, buildInvoiceHTML, invoicePaymentAmount, invoicePaymentDescription, InvData, UnitNames, invoiceServiceLine } from './invoice';
 import { tp, Key } from './i18n';
 import { toEnDigits, toBnDigits, parseNum, localeDigits } from './bn';
 import { printReport, printedAtStamp, downloadReportXLSX, downloadReportHTML, buildReportHTML, reportText, type ReportDoc, type ReportRow } from './report';
@@ -655,6 +655,9 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
       enteredQty: item.enteredQty, bagRate, total: lineTotal, totalKg: item.qtyKg,
     };
   });
+  const serviceLines = (list: ServiceLine[] = []): TxnProductLine[] => list.map(s => ({
+    shortCode: s.code ?? '', productName: s.name, enteredQty: s.qty, bagRate: s.rate, total: s.amount, totalKg: 0,
+  }));
   // List state kept here so it survives opening a document.
   const [q, setQ] = useState('');
   const [period, setPeriod] = useState<'today' | 'all'>('all');
@@ -694,8 +697,8 @@ function TxnHistory({ kind, onNew, focus, onFocusDone }: {
     ? customers.find(c => c.id === id)?.code
     : vendors.find(v => v.id === id)?.code) ?? '';
   const rowsAll: TxnRow[] = useMemo(() => (isSale
-    ? sales.map(s => { const snapshot = s.customerId ? partyBalanceSnapshot(cTx, s.customerId, s.id, customers.find(p => p.id === s.customerId)?.opening ?? 0) : undefined; const previousDue = snapshot?.previousDue ?? 0; return { id: s.id, no: s.invoiceNo ?? s.id, date: s.date, partyId: s.customerId, partyName: nameOf(s.customerId), partyCode: codeOf(s.customerId), productNames: (s.items ?? []).map(it => it.productName), productCodes: (s.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(s.items), total: s.total, paid: s.paid, cashPaid: s.cashPaid, bankPaid: s.bankPaid, discount: s.discount ?? 0, due: s.due, previousDue, currentDue: Math.round((previousDue + s.total - s.paid) * 100) / 100, status: s.status }; })
-    : purchases.map(p => { const snapshot = partyBalanceSnapshot(vTx, p.vendorId, p.id, vendors.find(v => v.id === p.vendorId)?.opening ?? 0); const previousDue = snapshot?.previousDue ?? 0; return { id: p.id, no: p.invoiceNo ?? p.id, date: p.date, partyId: p.vendorId, partyName: nameOf(p.vendorId), partyCode: codeOf(p.vendorId), productNames: (p.items ?? []).map(it => it.productName), productCodes: (p.items ?? []).map(it => it.productCode ?? '').filter(Boolean), productLines: productLines(p.items), total: p.total, paid: p.paid, cashPaid: p.cashPaid, bankPaid: p.bankPaid, discount: p.discount ?? 0, otherExpense: p.otherExpense ?? 0, due: p.due, previousDue, currentDue: Math.round((previousDue + p.total - p.paid) * 100) / 100, status: p.status }; })),
+    ? sales.map(s => { const snapshot = s.customerId ? partyBalanceSnapshot(cTx, s.customerId, s.id, customers.find(p => p.id === s.customerId)?.opening ?? 0) : undefined; const previousDue = snapshot?.previousDue ?? 0; return { id: s.id, no: s.invoiceNo ?? s.id, date: s.date, partyId: s.customerId, partyName: nameOf(s.customerId), partyCode: codeOf(s.customerId), productNames: [...(s.items ?? []).map(it => it.productName), ...(s.services ?? []).map(it => it.name)], productCodes: [...(s.items ?? []).map(it => it.productCode ?? ''), ...(s.services ?? []).map(it => it.code ?? '')].filter(Boolean), productLines: [...productLines(s.items), ...serviceLines(s.services)], total: s.total, paid: s.paid, cashPaid: s.cashPaid, bankPaid: s.bankPaid, discount: s.discount ?? 0, due: s.due, previousDue, currentDue: Math.round((previousDue + s.total - s.paid) * 100) / 100, status: s.status }; })
+    : purchases.map(p => { const snapshot = partyBalanceSnapshot(vTx, p.vendorId, p.id, vendors.find(v => v.id === p.vendorId)?.opening ?? 0); const previousDue = snapshot?.previousDue ?? 0; return { id: p.id, no: p.invoiceNo ?? p.id, date: p.date, partyId: p.vendorId, partyName: nameOf(p.vendorId), partyCode: codeOf(p.vendorId), productNames: [...(p.items ?? []).map(it => it.productName), ...(p.services ?? []).map(it => it.name)], productCodes: [...(p.items ?? []).map(it => it.productCode ?? ''), ...(p.services ?? []).map(it => it.code ?? '')].filter(Boolean), productLines: [...productLines(p.items), ...serviceLines(p.services)], total: p.total, paid: p.paid, cashPaid: p.cashPaid, bankPaid: p.bankPaid, discount: p.discount ?? 0, otherExpense: p.otherExpense ?? 0, due: p.due, previousDue, currentDue: Math.round((previousDue + p.total - p.paid) * 100) / 100, status: p.status }; })),
   // Newest first by default: a transaction just completed is the first row.
   [sales, purchases, products, customers, vendors, cTx, vTx, isSale, t]);
 
@@ -3631,6 +3634,11 @@ function TxnItem({ it }: { it: DetailItem }) {
   return <Row left={it.productName} sub={sub} right={m(it.qtyKg * it.rate)} />;
 }
 
+function ServiceRow({ it }: { it: ServiceLine }) {
+  const m = useMoney(); const mr = useMoneyExact(); const n = useNum();
+  return <Row left={it.name} sub={`${n(it.qty)} × ${mr(it.rate)}`} right={m(it.amount)} />;
+}
+
 // Shared invoice assembly + print/share actions for saved transactions.
 function useInvoice() {
   const business = useApp().business;
@@ -3656,7 +3664,7 @@ function useInvoice() {
       const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
       const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
       return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
-    });
+    }).concat((d.services ?? []).map(s => invoiceServiceLine(s, n, mr, m)));
     return {
       no: (d.invoiceNo ?? '').toString(),
       date: fd(d.date),
@@ -3667,7 +3675,7 @@ function useInvoice() {
       quantityTotals: invoiceQuantityTotals(lines, n),
       paid: m(paymentTotals.paid),
       ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSale ? 0 : pd.otherExpense, due: paymentTotals.due, previousDue: partySnapshot?.previousDue, currentDue },
-        savedInvoicePaidEntries(d, moneyAccounts), lang, mr, isSale ? [] : ['discount', 'otherExpense']),
+        savedInvoicePaidEntries(d, moneyAccounts), lang, mr, isSale ? [] : ['discount']),
       payments: (d.payments ?? []).map(payment => ({
         transactionId: payment.transactionNo ?? payment.paymentNo ?? payment.id,
         date: payment.date ? fd(payment.date) : undefined,
@@ -3873,7 +3881,13 @@ export function InvoiceModal({ kind, id, onClose, onReturn, onBack, onEdit }: {
             ))}
             {!doc.itemizedSummary && (extra.discount ?? 0) > 0 ? <Row left={t('discount')} right={`-${m(extra.discount!)}`} /> : null}
             {doc.quantityTotals ? (
-              <InvoiceProductRow header cells={[doc.labels.total, doc.quantityTotals.bags, doc.quantityTotals.kg, '', doc.total]} />
+              <>
+                <InvoiceProductRow header cells={[doc.labels.total, doc.quantityTotals.bags, doc.quantityTotals.kg, '', doc.total]} />
+                {doc.otherExpense ? <>
+                  <InvoiceProductRow header cells={[doc.otherExpense.label, '', '', '', doc.otherExpense.amount]} />
+                  <InvoiceProductRow header cells={[doc.labels.total, '', '', '', doc.otherExpense.total]} />
+                </> : null}
+              </>
             ) : <Row left={doc.labels.total} right={doc.total} />}
             {doc.itemizedSummary ? (
               <>
@@ -3972,6 +3986,7 @@ export function ReceivableModal({ id, onClose }: { id: string; onClose: () => vo
             <Card key={s.id}>
               <SectionHead icon={icons.sale}>{t('sale')} {s.invoiceNo ?? `#${refNo(s.id)}`} • {fd(s.date)}</SectionHead>
               {s.items.map((it, i) => <TxnItem key={i} it={it} />)}
+              {s.services?.map((it, i) => <ServiceRow key={`service-${i}`} it={it} />)}
               <Row left={t('total')} right={m(s.total)} />
               <Row left={t('paid')} right={m(s.paid)} />
               <Row left={t('due')} right={m(s.due)} neg={s.due > 0} />
@@ -4018,6 +4033,7 @@ export function PayableModal({ id, onClose }: { id: string; onClose: () => void 
             <Card key={p.id}>
               <SectionHead icon={icons.purchase}>{t('purchase')} {p.invoiceNo ?? `#${refNo(p.id)}`} • {fd(p.date)}</SectionHead>
               {p.items.map((it, i) => <TxnItem key={i} it={it} />)}
+              {p.services?.map((it, i) => <ServiceRow key={`service-${i}`} it={it} />)}
               <Row left={t('total')} right={m(p.total)} />
               <Row left={t('paid')} right={m(p.paid)} />
               <Row left={t('due')} right={m(p.due)} neg={p.due > 0} />

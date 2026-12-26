@@ -104,7 +104,7 @@ products.post('/bulk', async (req: Request, res: Response) => {
             continue;
           }
           if (usedCodes.has(codeKey) || codeCheck.conflict) {
-            const conflictName = codeCheck.conflict === 'customer' ? 'Customer' : codeCheck.conflict === 'supplier' ? 'Supplier' : 'Product';
+            const conflictName = codeCheck.conflict === 'customer' ? 'Customer' : codeCheck.conflict === 'supplier' ? 'Supplier' : codeCheck.conflict === 'service' ? 'Service' : 'Product';
             const error = codeCheck.conflict && codeCheck.conflict !== 'product'
               ? `Code '${code}' is already used by a ${conflictName.toLowerCase()}`
               : `Product code '${code}' is already in use`;

@@ -7,6 +7,8 @@ import { currentAvgCost, round2, writeMovement } from '../valuation';
 import { lifetimeFinance, periodFinance } from '../finance';
 import { settleAll, settleParty, syncPartyInvoices, buildSettlement, buildPaymentAllocations } from '../settlement';
 import { productJson } from './products';
+import { serviceJson } from './services';
+import { assertServiceTotal, resolveServiceLines, serviceLineJson, serviceLineSelect } from '../services';
 
 const num = (v: unknown, d = 0) => {
   const n = typeof v === 'number' ? v : parseFloat(String(v ?? ''));
@@ -19,6 +21,9 @@ const cleanPaymentNote = (note?: string | null) => note
   .replace(/\[\[TRANSPORT_CONTRA_PURCHASE:[^\]]+\]\]/g, '')
   .replace(/\[\[TRANSPORT_CONTRA_SALE:[^\]]+\]\]/g, '')
   .trim() || undefined;
+
+// An invoice needs at least one product or service line.
+const hasInvoiceLines = (body: any) => Array.isArray(body?.lines) && (body.lines.length > 0 || (Array.isArray(body.services) && body.services.length > 0));
 
 async function resolveTransportContraPurchase(t: TxClient, invoiceNo: string, amount: number) {
   const purchase = await t.purchase.findUnique({ where: { invoiceNo: invoiceNo.trim() } });
@@ -220,7 +225,7 @@ async function assertLastStockEvent(t: TxClient, productIds: string[], createdAt
 async function editSale(req: Request, res: Response) {
   try {
     const { customerId, lines, discount, paid, transportPaid, transportPaymentNote, transportContraPurchaseNo, accountId, next, date, payments, paymentNote } = req.body ?? {};
-    if (!Array.isArray(lines) || !lines.length) return res.status(400).json({ error: 'No items in sale' });
+    if (!hasInvoiceLines(req.body)) return res.status(400).json({ error: 'No items in sale' });
     const day = transactionDay(date);
     checkPromiseDay(next);
     const pay = Math.max(0, num(paid));
@@ -228,7 +233,7 @@ async function editSale(req: Request, res: Response) {
     const cashPay = Math.max(0, pay - transportPay);
     const split = Array.isArray(payments) ? payments.filter((x: any) => x && num(x.amount) > 0) : null;
     const result = await db.$transaction(async t => {
-      const old = await t.sale.findUnique({ where: { id: req.params.id }, include: { items: true, returns: true } });
+      const old = await t.sale.findUnique({ where: { id: req.params.id }, include: { items: true, returns: true, services: true } });
       if (!old) throw Object.assign(new Error('Sale not found'), { status: 404 });
       if (old.returns.length) throw Object.assign(new Error('Invoices with posted returns cannot be edited.'), { status: 409 });
       const oldContraMarker = `[[TRANSPORT_CONTRA_SALE:${old.id}]]`;
@@ -280,7 +285,11 @@ async function editSale(req: Request, res: Response) {
           note: customCostNote ? `Invoice purchase cost override: average ${currentAvg.toFixed(2)} -> ${nextAverage.toFixed(2)} per kg.` : null,
         });
       }
-      const total = Math.max(0, round2(subtotal - disc));
+      // A client that does not send services leaves the saved ones untouched.
+      const services = await resolveServiceLines(t, req.body.services ?? old.services, old.services.map(s => s.serviceId));
+      await t.invoiceService.deleteMany({ where: { saleId: old.id } });
+      assertServiceTotal(services.net, subtotal + services.net - disc);
+      const total = Math.max(0, round2(subtotal + services.net - disc));
       const cappedPay = Math.min(pay, total); const due = round2(total - cappedPay);
       const cappedTransportPay = Math.min(transportPay, cappedPay);
       const cappedCashPay = Math.max(0, round2(cappedPay - cappedTransportPay));
@@ -294,7 +303,7 @@ async function editSale(req: Request, res: Response) {
       const contraPurchase = transportContraPurchaseNo && cappedTransportPay > 0
         ? await resolveTransportContraPurchase(t, String(transportContraPurchaseNo), cappedTransportPay)
         : null;
-      await t.sale.update({ where: { id: old.id }, data: { customerId: validCustomerId, date: day, discount: disc, paymentNote: typeof paymentNote === 'string' && paymentNote.trim() ? paymentNote.trim().slice(0, 500) : null, total, paid: cappedPay, due, profit: round2(total - cogs), nextDate: next || null, items: { create: savedItems } } });
+      await t.sale.update({ where: { id: old.id }, data: { customerId: validCustomerId, date: day, discount: disc, paymentNote: typeof paymentNote === 'string' && paymentNote.trim() ? paymentNote.trim().slice(0, 500) : null, total, paid: cappedPay, due, profit: round2(total - cogs), nextDate: next || null, items: { create: savedItems }, services: { create: services.lines } } });
 
       const postPayment = async (amount: number, acc: any) => {
         const payment = await t.customerPayment.create({ data: { paymentNo: await nextPaymentNo(t, 'received'), customerId: validCustomerId, saleId: old.id, amount, date: day, note: paymentNote ?? null } });
@@ -328,12 +337,12 @@ async function editPurchase(req: Request, res: Response) {
   try {
     const { vendorId, lines, paid, accountId, date, next, payments, paymentNote, otherExpense } = req.body ?? {};
     if (!vendorId) return res.status(400).json({ error: 'Vendor is required' });
-    if (!Array.isArray(lines) || !lines.length) return res.status(400).json({ error: 'No items in purchase' });
+    if (!hasInvoiceLines(req.body)) return res.status(400).json({ error: 'No items in purchase' });
     const day = transactionDay(date); checkPromiseDay(next);
     const pay = Math.max(0, num(paid));
     const split = Array.isArray(payments) ? payments.filter((x: any) => x && num(x.amount) > 0) : null;
     const result = await db.$transaction(async t => {
-      const old = await t.purchase.findUnique({ where: { id: req.params.id }, include: { items: true, returns: true } });
+      const old = await t.purchase.findUnique({ where: { id: req.params.id }, include: { items: true, returns: true, services: true } });
       if (!old) throw Object.assign(new Error('Purchase not found'), { status: 404 });
       if (old.returns.length) throw Object.assign(new Error('Invoices with posted returns cannot be edited.'), { status: 409 });
       const linkedContraCustomers = await t.customerPayment.findMany({ where: { active: true, note: { contains: `[[TRANSPORT_CONTRA_PURCHASE:${old.id}]]` } }, select: { id: true } });
@@ -372,10 +381,14 @@ async function editPurchase(req: Request, res: Response) {
         savedItems.push({ productId: product.id, unit: line.unit, enteredQty, qtyKg, rate, unitCost, otherCost, transportCost });
         await writeMovement(t, product.id, { type: 'PURCHASE', bucket: 'sellable', qtyKg, unitCost, date: day, refId: old.id });
       }
+      const services = await resolveServiceLines(t, req.body.services ?? old.services, old.services.map(s => s.serviceId));
+      await t.invoiceService.deleteMany({ where: { purchaseId: old.id } });
+      assertServiceTotal(services.net, total + services.net);
+      total = round2(total + services.net);
       const discount = Math.min(total, Math.max(0, round2(num(req.body.discount, old.discount ?? 0))));
       total = round2(total - discount);
       const cappedPay = Math.min(pay, total); const due = round2(total - cappedPay);
-      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, discount, otherExpense: Math.max(0, round2(num(otherExpense, old.otherExpense))), paymentNote: paymentNote ?? null, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems } } });
+      await t.purchase.update({ where: { id: old.id }, data: { vendorId: vendor.id, date: day, discount, otherExpense: Math.max(0, round2(num(otherExpense, old.otherExpense))), paymentNote: paymentNote ?? null, total, paid: cappedPay, due, nextDate: next || null, items: { create: savedItems }, services: { create: services.lines } } });
       const postPayment = async (amount: number, acc: any) => {
         const payment = await t.vendorPayment.create({ data: { paymentNo: await nextPaymentNo(t), vendorId: vendor.id, purchaseId: old.id, amount, date: day, note: paymentNote ?? null } });
         await recordMovement(t, { accountId: acc.id, method: acc.type, direction: 'out', amount, date: day, sourceType: 'purchase', sourceId: `${old.id}:${payment.id}`, note: paymentNote ?? old.invoiceNo });
@@ -550,6 +563,7 @@ tx.get('/sales/:id', async (req: Request, res: Response) => {
     where: { id: req.params.id },
     include: {
       items: { include: { product: { select: { name: true } } } },
+      services: { select: serviceLineSelect },
       customer: { select: { id: true, name: true, mobile: true } },
       returns: {
         include: {
@@ -599,6 +613,7 @@ tx.get('/sales/:id', async (req: Request, res: Response) => {
     nextDate: s.nextDate ?? undefined,
     customer: s.customer ? { id: s.customer.id, name: s.customer.name, mobile: s.customer.mobile } : null,
     items: [...regularItems, ...retItems],
+    services: s.services.map(serviceLineJson),
     returns: s.returns.map(r => ({ id: r.id, returnNo: r.returnNo, date: r.date, amount: r.totalAmount })),
     payment: await paymentOf('sale', s.id),
     payments: await invoicePaymentDetails('sale', s.id, s.customerId),
@@ -639,7 +654,7 @@ tx.get('/sales/:id/returnable', async (req: Request, res: Response) => {
 tx.post('/sales', async (req: Request, res: Response) => {
   try {
     const { customerId, lines, discount, paid, transportPaid, transportPaymentNote, transportContraPurchaseNo, method, accountId, next, date, memoNo, paymentNote, advanceToApply } = req.body ?? {};
-    if (!Array.isArray(lines) || !lines.length) return res.status(400).json({ error: 'No items in sale' });
+    if (!hasInvoiceLines(req.body)) return res.status(400).json({ error: 'No items in sale' });
     const day = transactionDay(date);
     checkPromiseDay(next);
     const pay = Math.max(0, num(paid));
@@ -730,6 +745,9 @@ tx.post('/sales', async (req: Request, res: Response) => {
 
       // Calculations: grossTotal is the sale subtotal minus discount.
       // netInvoiceTotal is grossTotal minus return credit.
+      const services = await resolveServiceLines(t, req.body.services);
+      sub += services.net;
+      assertServiceTotal(services.net, sub - disc);
       const grossTotal = Math.max(0, Math.round((sub - disc) * 100) / 100);
       const netInvoiceTotal = Math.max(0, Math.round((sub - disc - returnTotalAmount) * 100) / 100);
       const cappedPay = Math.min(pay, netInvoiceTotal);
@@ -775,6 +793,7 @@ tx.post('/sales', async (req: Request, res: Response) => {
           profit: round2(grossTotal - cogs),
           nextDate: next ?? null, invoiceNo: resolvedInvoiceNo, advanceAllocationControlled: true,
           items: { create: items },
+          services: { create: services.lines },
         },
       });
       if (saleMovementIds.length) await t.stockMovement.updateMany({ where: { id: { in: saleMovementIds } }, data: { refId: sale.id } });
@@ -897,6 +916,7 @@ tx.get('/purchases/:id', async (req: Request, res: Response) => {
     where: { id: req.params.id },
     include: {
       items: { include: { product: { select: { name: true } } } },
+      services: { select: serviceLineSelect },
       vendor: { select: { id: true, name: true, mobile: true } },
       returns: {
         include: {
@@ -943,6 +963,7 @@ tx.get('/purchases/:id', async (req: Request, res: Response) => {
     nextDate: p.nextDate ?? undefined,
     vendor: { id: p.vendor.id, name: p.vendor.name, mobile: p.vendor.mobile },
     items: [...regularItems, ...retItems],
+    services: p.services.map(serviceLineJson),
     payment: await paymentOf('purchase', p.id),
     payments: await invoicePaymentDetails('purchase', p.id, p.vendorId),
     returns: p.returns.map(r => ({ id: r.id, returnNo: r.returnNo, date: r.date, amount: r.totalAmount })),
@@ -984,7 +1005,7 @@ tx.post('/purchases', async (req: Request, res: Response) => {
   try {
     const { vendorId, lines, paid, method, accountId, next, date, memoNo, paymentNote, advanceToApply, otherExpense } = req.body ?? {};
     if (!vendorId) return res.status(400).json({ error: 'Vendor is required' });
-    if (!Array.isArray(lines) || !lines.length) return res.status(400).json({ error: 'No items in purchase' });
+    if (!hasInvoiceLines(req.body)) return res.status(400).json({ error: 'No items in purchase' });
     const day = transactionDay(date);
     checkPromiseDay(next);
     const pay = Math.max(0, num(paid));
@@ -1067,7 +1088,9 @@ tx.post('/purchases', async (req: Request, res: Response) => {
         }
       }
 
-      totalPos = round2(totalPos);
+      const services = await resolveServiceLines(t, req.body.services);
+      assertServiceTotal(services.net, totalPos + services.net);
+      totalPos = round2(totalPos + services.net);
       const discount = Math.min(totalPos, Math.max(0, round2(num(req.body.discount))));
       const grossTotal = round2(totalPos - discount);
       const netInvoiceTotal = Math.max(0, round2(grossTotal - returnTotalAmount));
@@ -1095,6 +1118,7 @@ tx.post('/purchases', async (req: Request, res: Response) => {
           due,
           nextDate: next ?? null, invoiceNo: resolvedPurInvoiceNo, advanceAllocationControlled: true,
           items: { create: items },
+          services: { create: services.lines },
         },
       });
 
@@ -1457,7 +1481,7 @@ tx.get('/stock-movements', async (req: Request, res: Response) => {
 
 // GET /api/bootstrap — everything the app needs in one round trip
 tx.get('/bootstrap', async (_req: Request, res: Response) => {
-  const [products, customers, vendors, sales, purchases, customerPayments, vendorPayments, movements, expenses, rets, balances, accountList, ledger, transfers, todayFinance, lifetime, stockAdjustments, saleLines, purchaseLines] = await Promise.all([
+  const [products, customers, vendors, sales, purchases, customerPayments, vendorPayments, movements, expenses, rets, balances, accountList, ledger, transfers, todayFinance, lifetime, stockAdjustments, saleLines, purchaseLines, serviceItems, serviceLines] = await Promise.all([
     db.product.findMany({ where: { deletedAt: null }, orderBy: { name: 'asc' } }),
     db.customer.findMany({ where: { deletedAt: null }, orderBy: { name: 'asc' } }),
     db.vendor.findMany({ where: { deletedAt: null }, orderBy: { name: 'asc' } }),
@@ -1477,7 +1501,14 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     db.stockMovement.findMany({ where: { type: { in: ['ADJUSTMENT', 'REVALUE'] }, bucket: 'sellable' }, include: { product: { select: { name: true } } }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
     db.saleItem.findMany({ select: { saleId: true, includeInLandingBags: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, product: { select: { name: true, code: true } } } }),
     db.purchaseItem.findMany({ select: { purchaseId: true, productId: true, unit: true, enteredQty: true, qtyKg: true, rate: true, otherCost: true, product: { select: { name: true, code: true, mediumBagKg: true } } } }),
+    db.serviceItem.findMany({ where: { deletedAt: null }, orderBy: { name: 'asc' } }),
+    db.invoiceService.findMany({ select: { saleId: true, purchaseId: true, ...serviceLineSelect } }),
   ]);
+  const servicesByInvoice = new Map<string, ReturnType<typeof serviceLineJson>[]>();
+  for (const line of serviceLines) {
+    const invoiceId = line.saleId ?? line.purchaseId ?? '';
+    servicesByInvoice.set(invoiceId, [...(servicesByInvoice.get(invoiceId) ?? []), serviceLineJson(line)]);
+  }
   const saleLinesById = new Map<string, { includeInLandingBags: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[]>();
   for (const line of saleLines) {
     const list = saleLinesById.get(line.saleId) ?? [];
@@ -1601,17 +1632,18 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
   }
   res.json({
     products: products.map(productJson),
+    services: serviceItems.map(serviceJson),
     customers: customers.map(c => ({ id: c.id, code: c.code ?? undefined, name: c.name, mobile: c.mobile, address: c.address ?? undefined, opening: c.openingDue, next: c.nextDate ?? undefined })),
     vendors: vendors.map(v => ({ id: v.id, code: v.code ?? undefined, name: v.name, mobile: v.mobile, address: v.address ?? undefined, opening: v.openingPayable, next: v.nextDate ?? undefined })),
     sales: sales.map(s => {
       const st = saleSet.get(s.id);
       const breakdown = salePaymentBreakdown.get(s.id);
-      return { id: s.id, customerId: s.customerId ?? undefined, date: s.date, total: s.total, paid: st?.paid ?? s.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? s.due, status: st?.status ?? 'due', profit: s.profit, cogs: cogsBySale.get(s.id) ?? 0, invoiceNo: s.invoiceNo ?? undefined, createdAt: s.createdAt, items: saleLinesById.get(s.id) ?? [], discount: s.discount, transportPaid: saleTransportPaid.get(s.id) ?? 0, paymentNote: s.paymentNote ?? (salePaymentNotes.get(s.id)?.join(' · ') || null) };
+      return { id: s.id, customerId: s.customerId ?? undefined, date: s.date, total: s.total, paid: st?.paid ?? s.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? s.due, status: st?.status ?? 'due', profit: s.profit, cogs: cogsBySale.get(s.id) ?? 0, invoiceNo: s.invoiceNo ?? undefined, createdAt: s.createdAt, items: saleLinesById.get(s.id) ?? [], services: servicesByInvoice.get(s.id) ?? [], discount: s.discount, transportPaid: saleTransportPaid.get(s.id) ?? 0, paymentNote: s.paymentNote ?? (salePaymentNotes.get(s.id)?.join(' · ') || null) };
     }),
     purchases: purchases.map(p => {
       const st = purSet.get(p.id);
       const breakdown = purchasePaymentBreakdown.get(p.id);
-      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [] };
+      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [], services: servicesByInvoice.get(p.id) ?? [] };
     }),
     customerPayments: customerPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), customerId: p.customerId ?? 'cash', amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, saleId: p.saleId ?? undefined, method: p.returnId ? undefined : (inMethod.get(`p:${p.id}`) ?? (p.saleId ? inMethod.get(`s:${p.saleId}`) : undefined)), accountId: p.returnId ? undefined : inAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : inAccount.get(p.id)?.accountName, isDiscount: p.isDiscount || undefined })),
     vendorPayments: vendorPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), vendorId: p.vendorId, amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, purchaseId: p.purchaseId ?? undefined, method: p.returnId ? undefined : (outMethod.get(p.id) ?? purchaseMethod.get(`vp:${p.id}`) ?? (p.purchaseId ? purchaseMethod.get(`p:${p.purchaseId}`) : undefined)), accountId: p.returnId ? undefined : outAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : outAccount.get(p.id)?.accountName, isDiscount: p.isDiscount || undefined })),

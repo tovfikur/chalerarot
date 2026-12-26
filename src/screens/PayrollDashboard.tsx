@@ -17,6 +17,7 @@ import {
   type EmployeeRow,
   type PayrollMonthlyRes,
   type PayrollRecordRow,
+  type SalaryChangesRes,
 } from '../api';
 import { useApp, today } from '../store';
 import { color, ListTable, Screen, useMoney } from '../ui';
@@ -231,6 +232,126 @@ function LabeledSelect({
   );
 }
 
+/** Raise or cut a salary from a chosen month, with the employee's salary history. */
+function SalaryChangeModal({ employee, onClose, onSaved }: { employee: EmployeeRow; onClose: () => void; onSaved: (message: string) => Promise<void> }) {
+  const { lang } = useApp();
+  const L = (en: string, bn: string) => (lang === 'bn' ? bn : en);
+  const money = useMoney();
+  const periodLabel = (period: number) => formatMonthYear(period % 100, Math.floor(period / 100), lang);
+  const [nowYear, nowMonth] = today().split('-').map(Number);
+  const [data, setData] = useState<SalaryChangesRes | null>(null);
+  const [type, setType] = useState<'increment' | 'decrement'>('increment');
+  const [amount, setAmount] = useState('');
+  const [period, setPeriod] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [requestId, setRequestId] = useState(() => makeRequestId('salary'));
+
+  useEffect(() => {
+    api.salaryChanges(employee.id).then(res => {
+      setData(res);
+      setPeriod(String(Math.max(nowYear * 100 + nowMonth, res.earliestPeriod ?? 0)));
+    }, e => setError(e?.message || 'Could not load salary history.'));
+  }, [employee.id]);
+
+  // From a year back (or the first month still open) to two years ahead.
+  const periods: { value: string; label: string }[] = [];
+  if (data) {
+    const last = Math.max(nowYear * 12 + nowMonth + 23, data.earliestPeriod ? Math.floor(data.earliestPeriod / 100) * 12 + (data.earliestPeriod % 100) - 1 : 0);
+    for (let i = nowYear * 12 + nowMonth - 13; i <= last; i++) {
+      const value = Math.floor(i / 12) * 100 + (i % 12) + 1;
+      if (value >= (data.earliestPeriod ?? 0)) periods.push({ value: String(value), label: periodLabel(value) });
+    }
+  }
+  const value = Number(toEnDigits(amount).trim());
+  const validAmount = Number.isFinite(value) && value > 0;
+  const newSalary = data && validAmount ? Math.round((data.latestSalary + (type === 'increment' ? value : -value)) * 100) / 100 : null;
+  const canSave = !!period && newSalary !== null && newSalary > 0 && !saving;
+  // A retry of the same entry keeps its id; an edited entry is a new request.
+  const edit = <T,>(set: (v: T) => void) => (v: T) => { set(v); setError(''); setRequestId(makeRequestId('salary')); };
+
+  const run = async (work: () => Promise<string>) => {
+    setSaving(true);
+    setError('');
+    try {
+      await onSaved(await work());
+    } catch (e: any) {
+      setError(e?.message || 'Salary change failed.');
+      setSaving(false);
+    }
+  };
+  const save = () => run(async () => {
+    const p = Number(period);
+    const saved = await api.createSalaryChange(employee.id, { type, amount: value, month: p % 100, year: Math.floor(p / 100), note: note.trim() || undefined, requestId });
+    return L(`${employee.name}: salary is ${money(saved.newSalary)} from ${periodLabel(p)}.`, `${employee.name}: ${periodLabel(p)} থেকে বেতন ${money(saved.newSalary)}।`);
+  });
+  const cancelLatest = () => run(async () => {
+    await api.cancelSalaryChange(employee.id, data!.changes[0].id);
+    return L('Salary change cancelled.', 'বেতন পরিবর্তন বাতিল হয়েছে।');
+  });
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={() => !saving && onClose()}>
+      <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
+        <View testID="salary-change-modal" style={{ width: '100%', maxWidth: 520, maxHeight: '92%', backgroundColor: '#FFFFFF', borderRadius: 16, overflow: 'hidden' }}>
+          <View style={{ backgroundColor: color.primary, paddingHorizontal: 18, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 17, fontWeight: '800', color: '#FFFFFF' }}>{L('Change salary', 'বেতন পরিবর্তন')} · {employee.employeeCode} {employee.name}</Text>
+            <TouchableOpacity disabled={saving} onPress={onClose} accessibilityLabel={L('Close', 'বন্ধ করুন')}><AppIcon name={icons.cancel} size={22} iconColor="#FFFFFF" /></TouchableOpacity>
+          </View>
+          <ScrollView contentContainerStyle={{ padding: 18 }}>
+            {error ? <Text accessibilityRole="alert" style={{ color: '#B91C1C', fontWeight: '700', marginBottom: 12 }}>{error}</Text> : null}
+            {!data ? (error ? null : <ActivityIndicator color={color.primary} />) : <>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                {([['increment', L('Increment (+)', 'বৃদ্ধি (+)'), '#15803D'], ['decrement', L('Decrement (−)', 'হ্রাস (−)'), '#B91C1C']] as const).map(([key, label, tint]) => (
+                  <TouchableOpacity key={key} testID={`salary-${key}`} accessibilityRole="radio" accessibilityState={{ checked: type === key }} onPress={() => edit(setType)(key)}
+                    style={{ flex: 1, alignItems: 'center', paddingVertical: 11, borderRadius: 10, borderWidth: 1, borderColor: type === key ? tint : color.line, backgroundColor: type === key ? tint : '#FFFFFF' }}>
+                    <Text style={{ fontWeight: '700', color: type === key ? '#FFFFFF' : color.text }}>{label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <LabeledInput label={`${L('Amount (৳)', 'পরিমাণ (৳)')} *`} value={amount} onChangeText={edit(setAmount)} keyboardType="numeric" placeholder="500" />
+              <LabeledSelect label={`${L('Applies from', 'যে মাস থেকে কার্যকর')} *`} value={period} options={periods} onSelect={edit(setPeriod)} placeholder={L('Select month', 'মাস নির্বাচন করুন')} />
+              <LabeledInput label={L('Reason (optional)', 'কারণ (ঐচ্ছিক)')} value={note} onChangeText={edit(setNote)} />
+              <View testID="salary-preview" style={{ backgroundColor: '#F8FAFC', borderRadius: 10, borderWidth: 1, borderColor: color.line, padding: 12, marginBottom: 12 }}>
+                <Text style={{ fontSize: 14, fontWeight: '700', color: newSalary !== null && newSalary <= 0 ? '#B91C1C' : color.text }}>
+                  {newSalary === null ? `${L('Salary', 'বেতন')}: ${money(data.latestSalary)}`
+                    : newSalary <= 0 ? L('The new salary must be above zero.', 'নতুন বেতন ০-এর বেশি হতে হবে।')
+                      : `${money(data.latestSalary)} ${type === 'increment' ? '+' : '−'} ${money(value)} = ${money(newSalary)}`}
+                </Text>
+                <Text style={{ fontSize: 12, color: color.muted, marginTop: 4 }}>{L('Unpaid payrolls from this month are recalculated. Paid months do not change.', 'এই মাস থেকে অপরিশোধিত বেতন নতুন করে হিসাব হবে। পরিশোধিত মাস বদলাবে না।')}</Text>
+              </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+                <TouchableOpacity disabled={saving} onPress={onClose} style={{ paddingHorizontal: 18, paddingVertical: 11, borderRadius: 10, backgroundColor: '#F1F5F9' }}><Text style={{ fontWeight: '700', color: color.text }}>{L('Close', 'বন্ধ করুন')}</Text></TouchableOpacity>
+                <TouchableOpacity testID="salary-save" disabled={!canSave} onPress={save} style={{ paddingHorizontal: 20, paddingVertical: 11, borderRadius: 10, backgroundColor: color.primary, opacity: canSave ? 1 : 0.5 }}><Text style={{ fontWeight: '700', color: '#FFFFFF' }}>{saving ? L('Saving...', 'সংরক্ষণ হচ্ছে...') : L('Save', 'সংরক্ষণ করুন')}</Text></TouchableOpacity>
+              </View>
+
+              <Text style={{ fontSize: 14, fontWeight: '800', color: color.text, marginTop: 18, marginBottom: 8 }}>{L('Salary history', 'বেতন পরিবর্তনের ইতিহাস')}</Text>
+              {data.changes.length === 0 ? <Text style={{ fontSize: 13, color: color.muted }}>{L('No salary changes yet.', 'এখনো কোনো পরিবর্তন নেই।')}</Text> : data.changes.map((c, i) => {
+                const diff = Math.round((c.newSalary - c.previousSalary) * 100) / 100;
+                return (
+                  <View key={c.id} testID="salary-history-row" style={{ padding: 10, borderRadius: 10, borderWidth: 1, borderColor: color.line, marginBottom: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: color.text }}>{periodLabel(c.effectivePeriod)} · <Text style={{ color: diff >= 0 ? '#15803D' : '#B91C1C' }}>{diff >= 0 ? '+' : '−'}{money(Math.abs(diff))}</Text></Text>
+                      <Text style={{ fontSize: 12, color: color.muted, marginTop: 3 }}>{money(c.previousSalary)} → {money(c.newSalary)}{c.note ? ` · ${c.note}` : ''}</Text>
+                    </View>
+                    {i === 0 && data.canCancelLatest ? (
+                      <TouchableOpacity testID="salary-cancel-latest" disabled={saving} onPress={() => (confirmCancel ? cancelLatest() : setConfirmCancel(true))} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: confirmCancel ? '#B91C1C' : '#FEF2F2' }}>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: confirmCancel ? '#FFFFFF' : '#B91C1C' }}>{confirmCancel ? L('Confirm cancel', 'বাতিল নিশ্চিত করুন') : L('Cancel change', 'বাতিল করুন')}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </>}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 export function PayrollDashboard() {
   const { lang, business, moneyAccounts, refresh: refreshApp } = useApp();
   const isBn = lang === 'bn';
@@ -299,6 +420,9 @@ export function PayrollDashboard() {
   const [empSalary, setEmpSalary] = useState('');
   const [empActive, setEmpActive] = useState(true);
   const [empSaving, setEmpSaving] = useState(false);
+
+  // Salary increment / decrement modal
+  const [salaryEmp, setSalaryEmp] = useState<EmployeeRow | null>(null);
 
   // View Employee modal
   const [viewingEmp, setViewingEmp] = useState<EmployeeRow | null>(null);
@@ -452,14 +576,16 @@ export function PayrollDashboard() {
     setEmpSaving(true);
     try {
       if (editingEmp) {
-        await api.updateEmployee(editingEmp.id, {
+        const saved = await api.updateEmployee(editingEmp.id, {
           name,
           phone,
           address: empAddress.trim(),
-          basicSalary: salaryNum,
+          basicSalary: salaryNum === editingEmp.basicSalary ? undefined : salaryNum,
           isActive: empActive,
         });
-        flash('success', L('Employee updated successfully.', 'কর্মচারীর তথ্য হালনাগাদ হয়েছে।'));
+        const from = saved.salaryChange && formatMonthYear(saved.salaryChange.effectivePeriod % 100, Math.floor(saved.salaryChange.effectivePeriod / 100), lang);
+        flash('success', L('Employee updated successfully.', 'কর্মচারীর তথ্য হালনাগাদ হয়েছে।')
+          + (from ? L(` The new salary applies from ${from}.`, ` নতুন বেতন ${from} থেকে কার্যকর।`) : ''));
       } else {
         await api.createEmployee({
           name,
@@ -1387,16 +1513,16 @@ export function PayrollDashboard() {
             </View>
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}>
-              <View style={{ flex: 1, minWidth: 920, width: '100%' }}>
+              <View style={{ flex: 1, minWidth: 1060, width: '100%' }}>
                 <View style={{ flexDirection: 'row', backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderColor: color.line, paddingVertical: 10, paddingHorizontal: 12 }}>
                   <Text style={{ width: 96, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Employee ID', 'আইডি')}</Text>
                   <Text style={{ flex: 1.3, minWidth: 150, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Employee Name', 'কর্মচারীর নাম')}</Text>
                   <Text style={{ width: 125, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Phone', 'মোবাইল')}</Text>
                   <Text style={{ flex: 1.2, minWidth: 140, fontSize: 12, fontWeight: '700', color: color.muted }}>{L('Address', 'ঠিকানা')}</Text>
-                  <Text style={{ width: 110, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Basic Salary', 'মূল বেতন')}</Text>
+                  <Text style={{ width: 130, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Basic Salary', 'মূল বেতন')}</Text>
                   <Text style={{ width: 115, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Loan Due', 'বকেয়া লোন')}</Text>
                   <Text style={{ width: 90, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'center' }}>{L('Status', 'অবস্থা')}</Text>
-                  <Text style={{ width: 210, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Actions', 'অ্যাকশন')}</Text>
+                  <Text style={{ width: 320, fontSize: 12, fontWeight: '700', color: color.muted, textAlign: 'right' }}>{L('Actions', 'অ্যাকশন')}</Text>
                 </View>
 
                 {filteredEmployees.map((emp, idx) => {
@@ -1418,7 +1544,10 @@ export function PayrollDashboard() {
                       <Text style={{ flex: 1.3, minWidth: 150, fontSize: 13, fontWeight: '700', color: color.text }}>{emp.name}</Text>
                       <Text style={{ width: 125, fontSize: 13, color: color.text }}>{numStr(emp.phone)}</Text>
                       <Text numberOfLines={1} style={{ flex: 1.2, minWidth: 140, fontSize: 13, color: color.muted }}>{emp.address || '—'}</Text>
-                      <Text style={{ width: 110, fontSize: 13, fontWeight: '700', color: color.text, textAlign: 'right' }}>{money(emp.basicSalary)}</Text>
+                      <View style={{ width: 130, alignItems: 'flex-end' }}>
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: color.text }}>{money(emp.basicSalary)}</Text>
+                        {emp.upcomingSalary ? <Text style={{ fontSize: 11, color: '#C2410C', textAlign: 'right' }}>{formatMonthYear(emp.upcomingSalary.effectivePeriod % 100, Math.floor(emp.upcomingSalary.effectivePeriod / 100), lang)}: {money(emp.upcomingSalary.newSalary)}</Text> : null}
+                      </View>
                       <Text style={{ width: 115, fontSize: 13, fontWeight: emp.outstandingLoan > 0 ? '700' : '400', color: emp.outstandingLoan > 0 ? '#C2410C' : color.muted, textAlign: 'right' }}>
                         {money(emp.outstandingLoan)}
                       </Text>
@@ -1427,10 +1556,13 @@ export function PayrollDashboard() {
                           <Text style={{ fontSize: 11, fontWeight: '700', color: badge.fg }}>{badge.label}</Text>
                         </View>
                       </View>
-                      <View style={{ width: 210, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
+                      <View style={{ width: 320, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
                         <TouchableOpacity onPress={() => setViewingEmp(emp)} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: '#F1F5F9' }}>
                           <Text style={{ fontSize: 12, fontWeight: '600', color: '#334155' }}>{L('View', 'দেখুন')}</Text>
                         </TouchableOpacity>
+                        {emp.isActive ? <TouchableOpacity testID={`salary-change-${emp.employeeCode}`} onPress={() => setSalaryEmp(emp)} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: '#FFF7ED' }}>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#C2410C' }}>{L('Change salary', 'বেতন পরিবর্তন')}</Text>
+                        </TouchableOpacity> : null}
                         <TouchableOpacity onPress={() => openEditEmployee(emp)} style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7, backgroundColor: '#EFF6FF' }}>
                           <Text style={{ fontSize: 12, fontWeight: '600', color: '#1D4ED8' }}>{L('Edit', 'সম্পাদনা')}</Text>
                         </TouchableOpacity>
@@ -1623,6 +1755,12 @@ export function PayrollDashboard() {
           </View>
         </View>
       </Modal>
+
+      {salaryEmp ? <SalaryChangeModal employee={salaryEmp} onClose={() => setSalaryEmp(null)} onSaved={async message => {
+        setSalaryEmp(null);
+        flash('success', message);
+        await loadAll();
+      }} /> : null}
 
       {/* 2. View Employee Details Modal */}
       <Modal visible={!!viewingEmp} transparent animationType="fade" onRequestClose={() => setViewingEmp(null)}>

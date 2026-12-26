@@ -133,6 +133,7 @@ model Sale {
   advanceAllocationControlled Boolean @default(false)
 
   items SaleItem[]
+  services InvoiceService[]
   paymentAllocations CustomerPaymentAllocation[]
   returns ProductReturn[]
 
@@ -179,11 +180,49 @@ model Purchase {
   advanceAllocationControlled Boolean @default(false)
 
   items PurchaseItem[]
+  services InvoiceService[]
   paymentAllocations VendorPaymentAllocation[]
   returns ProductReturn[]
 
   @@index([vendorId])
   @@index([date])
+}
+
+// Non-stock charge or deduction the user defines; picked on invoices next to products.
+model ServiceItem {
+  id        String    @id @default(cuid())
+  code      String?   @unique
+  name      String
+  effect    String    @default("add") // add | deduct
+  rate      Float     @default(0) // default rate, editable on each invoice
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  lines InvoiceService[]
+
+  @@index([deletedAt])
+}
+
+// One service line of a sale or a purchase. Included in the invoice total,
+// never in stock. Name and effect are snapshots.
+model InvoiceService {
+  id         String      @id @default(cuid())
+  saleId     String?
+  sale       Sale?       @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  purchaseId String?
+  purchase   Purchase?   @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  serviceId  String
+  service    ServiceItem @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  name       String
+  effect     String
+  qty        Float
+  rate       Float
+  amount     Float // signed: negative for deduct
+
+  @@index([saleId])
+  @@index([purchaseId])
+  @@index([serviceId])
 }
 
 model PurchaseItem {
@@ -672,7 +711,7 @@ model Employee {
   name         String
   phone        String
   address      String?
-  basicSalary  Float
+  basicSalary  Float    // starting salary; later salaries come from salaryChanges
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -680,9 +719,25 @@ model Employee {
   loans           EmployeeLoan[]
   payrolls        Payroll[]
   loanAdjustments EmployeeLoanAdjustment[]
+  salaryChanges   SalaryChange[]
 
   @@index([isActive])
   @@index([phone])
+}
+
+// Added in month order, so the highest seq at or before a month holds that month's salary.
+model SalaryChange {
+  id              String   @id // client request id
+  seq             Int      @default(autoincrement())
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  effectivePeriod Int      // YYYYMM, the first month paid at newSalary
+  previousSalary  Float
+  newSalary       Float
+  note            String?
+  createdAt       DateTime @default(now())
+
+  @@index([employeeId, seq])
 }
 
 model EmployeeLoan {

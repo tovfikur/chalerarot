@@ -6,6 +6,7 @@ import { todayStr } from '../units';
 import { lifetimeFinance, periodFinance } from '../finance';
 import { buildSettlement } from '../settlement';
 import { seedChart } from './accounting';
+import { serviceLineJson, serviceLineSelect } from '../services';
 import { accountBalances as getAccountBalances } from '../money';
 
 const sum = (a: { amount: number }[]) => a.reduce((s, x) => s + x.amount, 0);
@@ -356,7 +357,7 @@ async function computeAdvancePostings(to: string): Promise<AdvancePostings> {
 async function deriveJournalRows(from: string, to: string) {
   const [sales, purchases, expenses, returns, payments, accounts, customers, vendors, stockAdjustments, savedEntries, linkedCashAccounts, labourCosts, labourPayments, labourAdvances, paidPayrolls] = await Promise.all([
     db.sale.findMany({ where: { date: { gte: from, lte: to } }, include: { items: true } }),
-    db.purchase.findMany({ where: { date: { gte: from, lte: to } }, include: { items: true } }),
+    db.purchase.findMany({ where: { date: { gte: from, lte: to } }, include: { items: true, services: { select: { amount: true } } } }),
     db.expense.findMany({ where: { deletedAt: null, OR: [{ date: { gte: from, lte: to } }, { capitalized: true, date: { lte: to } }] } }),
     db.productReturn.findMany({ where: { date: { gte: from, lte: to } }, include: { items: true } }),
     db.moneyMovement.findMany({ where: { active: true, date: { gte: from, lte: to } }, include: { moneyAccount: { select: { id: true, name: true, type: true } } } }),
@@ -424,7 +425,10 @@ async function deriveJournalRows(from: string, to: string) {
   }
   for (const p of purchases) {
     const ref = p.invoiceNo ?? p.id;
-    add(p.date, ref, 'Inventory', 'Purchase at invoice cost', p.total, 0);
+    // Service lines are part of the payable but never of stock.
+    const serviceNet = round2(p.services.reduce((total, s) => total + s.amount, 0));
+    add(p.date, ref, 'Inventory', 'Purchase at invoice cost', round2(p.total - serviceNet), 0);
+    if (serviceNet) add(p.date, ref, 'Other income/expenses', 'Purchase services', Math.max(0, serviceNet), Math.max(0, -serviceNet));
     add(p.date, ref, 'Accounts payable', 'Purchase invoice', 0, p.total);
     const advanceApplied = advancePostings.purchaseAdvanceApplied.get(p.id) ?? 0;
     if (advanceApplied > 0) { add(p.date, ref, 'Accounts payable', 'Apply supplier advance to invoice', advanceApplied, 0); add(p.date, ref, 'Supplier advances', 'Apply supplier advance to invoice', 0, advanceApplied); }
@@ -863,7 +867,7 @@ reports.get('/accounts/receivables/:id', async (req: Request, res: Response) => 
     db.sale.findMany({
       where: { customerId: c.id },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-      include: { items: { include: { product: { select: { name: true } } } } },
+      include: { items: { include: { product: { select: { name: true } } } }, services: { select: serviceLineSelect } },
     }),
     db.customerPayment.findMany({ where: { customerId: c.id, active: true }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
   ]);
@@ -891,6 +895,7 @@ reports.get('/accounts/receivables/:id', async (req: Request, res: Response) => 
       return {
         id: s.id, invoiceNo: s.invoiceNo ?? undefined, date: s.date, total: Math.max(0, s.total - saleRets.filter(r => r.saleId === s.id).reduce((total, r) => total + r.totalAmount, 0)),
         paid: sst?.paid ?? s.paid, due: sst?.due ?? s.due, status: sst?.status,
+        services: s.services.map(serviceLineJson),
         items: s.items.map(it => ({
           productName: it.product.name, unit: it.unit,
           enteredQty: it.enteredQty, qtyKg: it.qtyKg, rate: it.rate,
@@ -912,7 +917,7 @@ reports.get('/accounts/payables/:id', async (req: Request, res: Response) => {
     db.purchase.findMany({
       where: { vendorId: v.id },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
-      include: { items: { include: { product: { select: { name: true } } } } },
+      include: { items: { include: { product: { select: { name: true } } } }, services: { select: serviceLineSelect } },
     }),
     db.vendorPayment.findMany({ where: { vendorId: v.id, active: true }, orderBy: [{ date: 'desc' }, { createdAt: 'desc' }] }),
   ]);
@@ -939,6 +944,7 @@ reports.get('/accounts/payables/:id', async (req: Request, res: Response) => {
       return {
         id: p.id, invoiceNo: p.invoiceNo ?? undefined, date: p.date, total: Math.max(0, p.total - purRets.filter(r => r.purchaseId === p.id).reduce((total, r) => total + r.totalAmount, 0)),
         paid: pst?.paid ?? p.paid, due: pst?.due ?? p.due, status: pst?.status,
+        services: p.services.map(serviceLineJson),
         items: p.items.map(it => ({
           productName: it.product.name, unit: it.unit,
           enteredQty: it.enteredQty, qtyKg: it.qtyKg, rate: it.rate,

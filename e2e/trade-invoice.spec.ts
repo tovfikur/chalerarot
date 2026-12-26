@@ -417,13 +417,16 @@ test('purchase invoice uses the sale layout and keeps other expense out of the d
   await page.getByTestId('complete-invoice').click();
   await page.getByLabel('Cash payment amount: Main Cash').fill('1000');
   await page.getByLabel('Discount').fill('100');
+  await expect(page.getByTestId('modal-invoice-total')).toHaveText('৳৬০০০');
   await page.getByLabel('Other expense', { exact: true }).fill('250');
+  await expect(page.getByTestId('modal-invoice-total')).toHaveText('৳৬২৫০');
   const popup = context.waitForEvent('page');
   await page.getByTestId('preview-purchase-invoice').click();
   const preview = await popup;
-  await expect(preview.locator('tfoot')).toContainText('৳৬,০০০');
+  await expect(preview.locator('tfoot tr')).toHaveText(['মোট২১০০৳৬,০০০', 'অন্যান্য খরচ৳২৫০', 'মোট৳৬,২৫০']);
+  if (process.env.SHOT_DIR) await preview.screenshot({ path: `${process.env.SHOT_DIR}/purchase-preview.png` });
   await expect(preview.locator('.summary .row')).toHaveText([
-    'ক্যাশ পরিশোধ৳১,০০০', 'ছাড়৳১০০', 'অন্যান্য খরচ৳২৫০', 'মোট ইনভয়েস বাকি৳৪,৯০০', 'পূর্বের মোট বাকি৳০', 'সর্বমোট বাকি৳৪,৯০০',
+    'ক্যাশ পরিশোধ৳১,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳৪,৯০০', 'পূর্বের মোট বাকি৳০', 'সর্বমোট বাকি৳৪,৯০০',
   ]);
   await page.getByTestId('execute-invoice').click();
   await expect.poll(() => savedPurchase).toBeTruthy();
@@ -501,6 +504,6 @@ test('purchase overpayment shows the advance instead of previous and total due',
   await page.getByTestId('preview-purchase-invoice').click();
   const preview = await popup;
   await expect(preview.locator('.summary .row')).toHaveText([
-    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'অন্যান্য খরচ৳০', 'মোট ইনভয়েস বাকি৳০', 'অগ্রিম৳১,১০০',
+    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳০', 'অগ্রিম৳১,১০০',
   ]);
 });

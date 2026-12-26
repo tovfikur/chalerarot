@@ -21,6 +21,7 @@ const ENTITY: Record<string, { bn: string; en: string; icon: IconName; tone: str
   labourPayment: { bn: 'শ্রমিক মজুরি পরিশোধ', en: 'Labour wage payment', icon: icons.pay, tone: color.green },
   labourAdvance: { bn: 'শ্রমিক অগ্রিম', en: 'Labour advance', icon: icons.pay, tone: color.purple },
   product: { bn: 'পণ্য', en: 'Product', icon: icons.products, tone: color.purple },
+  service: { bn: 'সার্ভিস', en: 'Service', icon: icons.products, tone: color.cyan },
   stock: { bn: 'স্টক সমন্বয়', en: 'Stock', icon: icons.stock, tone: color.amber },
   customer: { bn: 'কাস্টমার', en: 'Customer', icon: icons.customers, tone: color.cyan },
   vendor: { bn: 'মহাজন', en: 'Vendor', icon: icons.vendors, tone: color.purple },

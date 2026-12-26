@@ -12,6 +12,8 @@ import { todayStr } from './units';
  *   Net Profit    = Gross Profit - Expenses - Other income/expense
  *   (settlement discounts: allowed to customers is an expense, received
  *    from suppliers is income; both are in Other income/expense)
+ *   (service lines on sales are part of Sales; service lines on purchases are
+ *    not stock, so they go to Other income/expense)
  *
  * Sale costs and returned costs come from their dated inventory transactions,
  * including any negative-stock cost corrections. StockMovement remains the
@@ -95,7 +97,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
   const bounds = periodBounds(mode, ref, end);
   const { start, end: endDate } = bounds;
   const inRange = { gte: start, lte: endDate };
-  const [sales, saleItems, rets, purchases, expenses, purchaseItems, openV, closeV, openingAdded, journalLines, stockAdjustments, openingStockCostAdjustments, paidPayrolls] = await Promise.all([
+  const [sales, saleItems, rets, purchases, expenses, purchaseItems, openV, closeV, openingAdded, journalLines, stockAdjustments, openingStockCostAdjustments, paidPayrolls, purchaseServices] = await Promise.all([
     db.sale.findMany({ where: { date: inRange }, select: { total: true } }),
     db.saleItem.findMany({ where: { sale: { date: inRange } }, select: { cogs: true } }),
     db.productReturn.findMany({ where: { date: inRange }, select: { kind: true, totalAmount: true, items: { select: { cogs: true } } } }),
@@ -110,6 +112,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
     db.stockMovement.findMany({ where: { type: { in: ['ADJUSTMENT', 'REVALUE'] }, bucket: 'sellable', date: inRange }, select: { value: true } }),
     db.stockMovement.findMany({ where: { type: 'NEGATIVE_STOCK_COGS_ADJUSTMENT', bucket: 'sellable', date: inRange, note: { startsWith: 'Imported opening stock cost adjusted' } }, select: { value: true } }),
     db.payroll.findMany({ where: { paymentStatus: 'paid', paymentDate: inRange }, select: { basicSalary: true } }),
+    db.invoiceService.findMany({ where: { purchase: { date: inRange } }, select: { amount: true } }),
   ]);
   const [salesDiscountAgg, purchaseDiscountAgg] = await Promise.all([
     db.customerPayment.aggregate({ where: { active: true, isDiscount: true, date: inRange }, _sum: { amount: true } }),
@@ -154,7 +157,7 @@ export async function periodFinance(mode: PeriodMode, ref?: string, end?: string
   // increase profit); expense is positive (subtracted below to reduce profit).
   const otherIncomeExpense = round2(journalLines.reduce((total, line) => total + (
     line.account.type === 'income' || line.account.type === 'expense' ? line.debit - line.credit : 0
-  ), 0) + salesDiscount - purchaseDiscount);
+  ), 0) + salesDiscount - purchaseDiscount + sum(purchaseServices.map(s => s.amount)));
   const netProfit = round2(grossProfit - expense - otherIncomeExpense);
 
   return {

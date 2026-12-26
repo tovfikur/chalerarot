@@ -38,6 +38,9 @@ function classify(method: string, path: string): Classification | null {
   if (path === '/api/products/adjust' && method === 'POST') return { entity: 'stock', action: 'adjust' };
   if (/^\/api\/products\/[^/]+$/.test(path)) return { entity: 'product', action: method === 'DELETE' ? 'delete' : 'update' };
 
+  if (path === '/api/services' && method === 'POST') return { entity: 'service', action: 'create' };
+  if (/^\/api\/services\/[^/]+$/.test(path)) return { entity: 'service', action: method === 'DELETE' ? 'delete' : 'update' };
+
   if (path === '/api/customers' && method === 'POST') return { entity: 'customer', action: 'create' };
   if (path === '/api/customers/bulk' && method === 'POST') return { entity: 'customer', action: 'bulk' };
   if (/^\/api\/customers\/[^/]+$/.test(path)) return { entity: 'customer', action: method === 'DELETE' ? 'delete' : 'update' };
@@ -75,7 +78,7 @@ function pathId(method: string, path: string): string | undefined {
   if (method !== 'PUT' && method !== 'DELETE' && !/restore|purge/.test(path)) return undefined;
   const p = path.split('/').filter(Boolean);
   if (p[0] !== 'api') return undefined;
-  if (['expenses', 'products', 'customers', 'vendors', 'users', 'sales', 'purchases'].includes(p[1]) && p.length >= 3) return p[2];
+  if (['expenses', 'products', 'services', 'customers', 'vendors', 'users', 'sales', 'purchases'].includes(p[1]) && p.length >= 3) return p[2];
   if (p[1] === 'money' && p[2] === 'entries' && p.length >= 4) return p[3];
   if (p[1] === 'money' && p[2] === 'accounts' && p.length >= 4) return p[3];
   if (p[1] === 'trash' && p.length >= 4) return p[3];
@@ -258,6 +261,9 @@ async function build(req: Request, responseBody: any, actor: any) {
         put('openingStockValue', Number.isFinite(Number(product.openingValue)) ? Number(product.openingValue) : undefined);
       }
     }
+  } else if (entity === 'service') {
+    put('name', text(body.name));
+    put('code', text(body.code));
   } else if (entity === 'customer' || entity === 'vendor') {
     put('name', text(body.name));
     put('code', text(body.code));

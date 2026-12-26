@@ -83,13 +83,19 @@ export type TxnItem = {
 export type InvoicePayment = { id: string; paymentNo?: string; transactionNo?: string; description?: string; descriptionCode?: 'transport' | 'advance' | 'invoice' | 'discount'; accountId?: string | null; accountName?: string; amount: number; date?: string; note?: string; advance?: boolean; discount?: boolean; transportPayment?: boolean; transportContra?: boolean; contraPurchaseInvoiceNo?: string; contraSaleInvoiceNo?: string; contraCustomerName?: string };
 /** Payment account recorded on the ledger row when the document was saved. */
 export type TxnPayment = { accountName: string | null; method: string; amount: number; date: string } | null;
+/** Non-stock charge or deduction defined by the user. */
+export type ServiceItem = { id: string; code?: string; name: string; effect: 'add' | 'deduct'; rate: number };
+/** Service line saved on an invoice; `amount` is signed (negative for a deduction). */
+export type ServiceLine = { serviceId: string; code?: string; name: string; effect: 'add' | 'deduct'; qty: number; rate: number; amount: number };
 export type SaleDetail = {
+  services?: ServiceLine[];
   id: string; invoiceNo?: string; date: string; createdAt: string; discount: number; paymentNote?: string | null;
   total: number; paid: number; due: number; status?: SettlementStatus; nextDate?: string;
   customer: { id?: string; name: string; mobile: string } | null; items: TxnItem[];
   payment?: TxnPayment; payments?: InvoicePayment[]; returns?: { id: string; returnNo?: string; date: string; amount: number }[];
 };
 export type PurchaseDetail = {
+  services?: ServiceLine[];
   discount?: number | null; otherExpense?: number; paymentNote?: string | null;
   id: string; invoiceNo?: string; date: string; createdAt: string;
   total: number; paid: number; due: number; status?: SettlementStatus; nextDate?: string;
@@ -222,10 +228,11 @@ export const api = {
   saveSettings: (value: BusinessSettings) => req<BusinessSettings>('/settings', { method: 'PUT', body: JSON.stringify(value) }),
   bootstrap: () => req<{
     products: import('./store').Product[];
+    services?: ServiceItem[];
     customers: import('./store').Party[];
     vendors: import('./store').Party[];
-    sales: { id: string; customerId?: string; date: string; discount?: number | null; transportPaid?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
-    purchases: { id: string; vendorId: string; date: string; createdAt?: string; discount?: number | null; otherExpense?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] }[];
+    sales: { id: string; customerId?: string; date: string; discount?: number | null; transportPaid?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; services?: ServiceLine[]; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
+    purchases: { id: string; vendorId: string; date: string; createdAt?: string; discount?: number | null; otherExpense?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; services?: ServiceLine[]; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] }[];
     customerPayments: { id: string; paymentNo: string; transactionNo?: string; customerId: string; amount: number; date: string; note?: string; method?: string; returnId?: string; returnNo?: string; createdAt?: string; saleId?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
     vendorPayments: { id: string; paymentNo: string; transactionNo?: string; vendorId: string; amount: number; date: string; note?: string; returnId?: string; returnNo?: string; createdAt?: string; purchaseId?: string; method?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
     movements: { id: string; productId: string; productName: string; type: string; qty: number; bags: number; unitCost: number; bagUnitPrice: number; amount: number; date: string; transactionNo?: string; note?: string }[];
@@ -244,6 +251,8 @@ export const api = {
     req<{ success: boolean; count: number; adjusted: any[] }>('/products/adjust', { method: 'POST', body: JSON.stringify(b) }),
   stockAdjustmentHistory: (limit = 1000) => req<StockAdjustmentHistoryRow[]>(`/products/adjustments?limit=${limit}`),
   updateProduct: (id: string, b: object) => req<ProductRes>(`/products/${id}`, { method: 'PUT', body: JSON.stringify(b) }),
+  saveService: (b: { code: string; name: string; effect: ServiceItem['effect']; rate: number }, id?: string) => req<ServiceItem>(id ? `/services/${id}` : '/services', { method: id ? 'PUT' : 'POST', body: JSON.stringify(b) }),
+  deleteService: (id: string) => req<IdRes>(`/services/${id}`, { method: 'DELETE' }),
   deleteProduct: (id: string) => req<IdRes>(`/products/${id}`, { method: 'DELETE' }),
 
   createParty: (kind: 'c' | 'v', b: object) =>
@@ -362,8 +371,13 @@ export const api = {
   payrollEmployees: () => req<EmployeeRow[]>('/payroll/employees'),
   createEmployee: (body: { name: string; phone: string; address?: string; basicSalary: number; isActive?: boolean }) =>
     req<EmployeeRow>('/payroll/employees', { method: 'POST', body: JSON.stringify(body) }),
-  updateEmployee: (id: string, body: { name: string; phone: string; address?: string; basicSalary: number; isActive?: boolean }) =>
-    req<EmployeeRow>(`/payroll/employees/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  updateEmployee: (id: string, body: { name: string; phone: string; address?: string; basicSalary?: number; isActive?: boolean }) =>
+    req<EmployeeRow & { salaryChange?: SalaryChangeRow | null }>(`/payroll/employees/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  salaryChanges: (employeeId: string) => req<SalaryChangesRes>(`/payroll/employees/${employeeId}/salary-changes`),
+  createSalaryChange: (employeeId: string, body: { type: 'increment' | 'decrement'; amount: number; month: number; year: number; note?: string; requestId: string }) =>
+    req<SalaryChangeRow & { updatedSlips: number }>(`/payroll/employees/${employeeId}/salary-changes`, { method: 'POST', body: JSON.stringify(body) }),
+  cancelSalaryChange: (employeeId: string, changeId: string) =>
+    req<{ id: string }>(`/payroll/employees/${employeeId}/salary-changes/${changeId}`, { method: 'DELETE' }),
   toggleEmployeeStatus: (id: string, isActive: boolean) =>
     req<EmployeeRow>(`/payroll/employees/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
   payrollLoans: (params?: { employeeId?: string; status?: string }) => {
@@ -404,6 +418,10 @@ export const api = {
     }),
 };
 
+/** effectivePeriod is the first month of the new salary, as YYYYMM. */
+export type SalaryChangeRow = { id: string; effectivePeriod: number; previousSalary: number; newSalary: number; note?: string | null; createdAt: string };
+export type SalaryChangesRes = { latestSalary: number; earliestPeriod: number | null; canCancelLatest: boolean; changes: SalaryChangeRow[] };
+
 export type EmployeeRow = {
   id: string;
   employeeCode: string;
@@ -411,6 +429,7 @@ export type EmployeeRow = {
   phone: string;
   address: string;
   basicSalary: number;
+  upcomingSalary?: { effectivePeriod: number; newSalary: number } | null;
   isActive: boolean;
   unpaidSalary: number;
   unpaidMonths: number;
@@ -592,14 +611,14 @@ export type DetailPayment = { id: string; amount: number; date: string; note?: s
 export type RecvDetail = {
   party: { id: string; name: string; mobile: string; opening: number; next?: string };
   opening: number;
-  sales: { id: string; invoiceNo?: string; date: string; total: number; paid: number; due: number; status?: SettlementStatus; items: DetailItem[] }[];
+  sales: { id: string; invoiceNo?: string; date: string; total: number; paid: number; due: number; status?: SettlementStatus; items: DetailItem[]; services?: ServiceLine[] }[];
   payments: DetailPayment[];
   totalSales: number; totalPaid: number; balance: number;
 };
 export type PayDetail = {
   party: { id: string; name: string; mobile: string; opening: number; next?: string };
   opening: number;
-  purchases: { id: string; invoiceNo?: string; date: string; total: number; paid: number; due: number; status?: SettlementStatus; items: DetailItem[] }[];
+  purchases: { id: string; invoiceNo?: string; date: string; total: number; paid: number; due: number; status?: SettlementStatus; items: DetailItem[]; services?: ServiceLine[] }[];
   payments: DetailPayment[];
   totalPurchase: number; totalPaid: number; balance: number;
 };

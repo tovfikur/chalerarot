@@ -18,8 +18,8 @@ import { AppIcon, icons } from '../icons';
 import { MonthCal } from '../screens';
 import { InvoiceProductRow } from '../InvoiceProductRow';
 import { BagUnit, kgPerUnit } from '../bags';
-import { api, SaleDetail, PurchaseDetail } from '../api';
-import { UnitNames, InvData, invoiceProductColumns, invoiceQuantityTotals, fmtTime, savedInvoicePaidEntries, tradeInvoiceSummary, unitDetail, buildInvoiceHTML, invoicePaymentAmount } from '../invoice';
+import { api, SaleDetail, PurchaseDetail, ServiceItem } from '../api';
+import { UnitNames, InvData, invoiceProductColumns, invoiceQuantityTotals, invoiceServiceLine, fmtTime, savedInvoicePaidEntries, tradeInvoiceSummary, unitDetail, buildInvoiceHTML, invoicePaymentAmount } from '../invoice';
 import { showEntryError } from '../entryDialog';
 import { partyBalanceSnapshot } from '../partyBalance';
 
@@ -35,6 +35,8 @@ export interface FormItemLine {
   rate: string;
   otherCost?: string;
   transportCost?: string;
+  /** Set on service rows: productId then holds the service id, and the amount is added or deducted. */
+  service?: ServiceItem['effect'];
 }
 
 interface TradeDashboardFormProps {
@@ -128,6 +130,16 @@ const fromCalendarDate = (value: string): string => {
   const parts = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   return parts ? `${parts[3]}/${parts[2]}/${parts[1]}` : '';
 };
+const isServiceItem = (entry: Product | ServiceItem): entry is ServiceItem => 'effect' in entry;
+/** Fills a row from the picked product or service. Product prices stay blank until entered. */
+const pickedRow = (row: FormItemLine, entry: Product | ServiceItem, code: string): FormItemLine => ({
+  ...row, code, productId: entry.id, name: entry.name, unit: row.unit || 'medium', purchaseRate: '',
+  ...(isServiceItem(entry)
+    ? { service: entry.effect, qty: '1', rate: entry.rate ? String(entry.rate) : '', otherCost: '', transportCost: '' }
+    : { service: undefined, qty: '', rate: '', otherCost: row.otherCost ?? '' }),
+});
+/** Signed row amount: services marked as deduction lower the invoice. */
+const rowAmount = (item: FormItemLine) => parseNum(item.qty) * parseNum(item.rate) * (item.service === 'deduct' ? -1 : 1);
 const roundToMoney = (value: number) => Math.round(value * 100) / 100;
 
 const evaluateArithmetic = (source: string): number | null => {
@@ -179,7 +191,7 @@ const evaluateArithmetic = (source: string): number | null => {
 
 export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: TradeDashboardFormProps) {
   const isSale = mode === 'sale';
-  const { t, lang, products, vendors, customers, cTx, vTx, bal, purchase, sale, moneyAccounts, saveExpense, deleteExpense, expenses, sales, purchases, refresh } = useApp();
+  const { t, lang, products, services, vendors, customers, cTx, vTx, bal, purchase, sale, moneyAccounts, saveExpense, deleteExpense, expenses, sales, purchases, refresh } = useApp();
   const tx = (bn: string, en: string) => lang === 'bn' ? bn : en;
   const showFormError = (message: string) => showEntryError(lang, message);
   const m = useMoney();
@@ -355,6 +367,8 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   const [items, setItems] = useState<FormItemLine[]>([
     { id: 'item_1', code: '', productId: '', name: '', unit: 'medium', qty: '', purchaseRate: '', rate: '', otherCost: '', transportCost: '' },
   ]);
+  // Product rows only: services have no stock, bags, KG or cost.
+  const goods = useMemo(() => items.filter(item => !item.service), [items]);
   type CalculatedLineField = 'purchaseRate' | 'rate' | 'otherCost' | 'transportCost';
   const calculationExpressions = useRef<Record<string, string>>({});
   const calculationKey = (rowIdx: number, field: CalculatedLineField) => `${items[rowIdx]?.id ?? rowIdx}:${field}`;
@@ -461,7 +475,10 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           purchaseRate: mode === 'sale' ? String(roundToMoney((line.unitCost ?? product?.cost ?? 0) * per)) : '',
           otherCost: mode === 'purchase' ? String(line.otherCost ?? 0) : '',
           transportCost: mode === 'purchase' ? String(line.transportCost ?? 0) : '' };
-      }));
+      }).concat((doc.services ?? []).map((line, index): any => ({
+        id: `edit_service_${index}`, code: line.code ?? '', productId: line.serviceId, name: line.name, unit: 'medium', service: line.effect,
+        qty: String(line.qty), rate: String(line.rate), purchaseRate: '', otherCost: '', transportCost: '',
+      }))));
       const paymentLines = doc.payments ?? [];
       const transportPayments = paymentLines.filter(p => p.transportPayment);
       const ordinaryPaymentLines = paymentLines.filter(p => !p.transportPayment);
@@ -543,15 +560,11 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
 
   // Calculations
   const totalProductValue = useMemo(() => {
-    return items.reduce((sum, item) => {
-      const q = parseNum(item.qty);
-      const r = parseNum(item.rate);
-      return sum + q * r;
-    }, 0);
+    return items.reduce((sum, item) => sum + rowAmount(item), 0);
   }, [items]);
 
   const totalEstimatedCost = useMemo(() => {
-    return items.reduce((sum, item) => {
+    return goods.reduce((sum, item) => {
       const q = parseNum(item.qty);
       const prod = products.find(p => p.id === item.productId || p.name === item.name);
       const per = kgPerUnit(prod, item.unit || 'medium');
@@ -559,11 +572,11 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       const pr = parseNum(item.purchaseRate) || defaultPurchaseRate;
       return sum + q * pr;
     }, 0);
-  }, [items, products]);
+  }, [goods, products]);
 
   const belowCostLoss = useMemo(() => {
     if (!isSale) return 0;
-    return items.reduce((sum, item) => {
+    return goods.reduce((sum, item) => {
       const qty = Math.max(0, parseNum(item.qty));
       if (!qty) return sum;
       const product = products.find(p => p.id === item.productId || p.name === item.name);
@@ -572,28 +585,28 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       const salePerUnit = parseNum(item.rate);
       return sum + Math.max(0, costPerUnit - salePerUnit) * qty;
     }, 0);
-  }, [isSale, items, products]);
+  }, [isSale, goods, products]);
 
   const totalOtherCost = useMemo(() => {
     if (isSale) return 0;
-    return items.reduce((sum, item) => {
+    return goods.reduce((sum, item) => {
       const product = products.find(p => p.id === item.productId || p.name === item.name);
       const bagKg = product?.mediumBagKg || 50;
       const bags = Math.abs(parseNum(item.qty)) * kgPerUnit(product, item.unit || 'medium') / bagKg;
       const oc = parseNum(item.otherCost);
       return sum + (bags * oc);
     }, 0);
-  }, [items, isSale, products]);
+  }, [goods, isSale, products]);
 
   const totalTransportLandingCost = useMemo(() => {
     if (isSale) return 0;
-    return items.reduce((sum, item) => {
+    return goods.reduce((sum, item) => {
       const product = products.find(p => p.id === item.productId || p.name === item.name);
       const bagKg = product?.mediumBagKg || 50;
       const bags = Math.abs(parseNum(item.qty)) * kgPerUnit(product, item.unit || 'medium') / bagKg;
       return sum + bags * parseNum(item.transportCost);
     }, 0);
-  }, [items, isSale, products]);
+  }, [goods, isSale, products]);
 
   const estimatedProfit = useMemo(() => {
     return isSale ? (totalProductValue - parseNum(discount) - totalEstimatedCost) : 0;
@@ -670,13 +683,13 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   }, []);
 
   // Find product by code, index, or ID
-  const findProductByCode = useCallback((codeQuery: string): { product: Product; code: string } | null => {
+  const findProductByCode = useCallback((codeQuery: string): { product: Product | ServiceItem; code: string } | null => {
     if (!codeQuery) return null;
     const q = codeQuery.trim().toLowerCase();
     // Product codes are data entered by the user, never generated from list order.
-    const product = products.find(p => p.code?.trim().toLowerCase() === q);
+    const product = [...products, ...services].find(p => p.code?.trim().toLowerCase() === q);
     return product ? { product, code: product.code!.trim() } : null;
-  }, [products]);
+  }, [products, services]);
 
   // Product selection fills identity only; prices remain blank until entered.
   const handleCodeChange = useCallback((rowIdx: number, val: string) => {
@@ -684,24 +697,14 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       const copy = [...prev];
       const match = findProductByCode(val);
       if (match) {
-        const u = copy[rowIdx].unit || 'medium';
-        copy[rowIdx] = {
-          ...copy[rowIdx],
-          code: val,
-          productId: match.product.id,
-          name: match.product.name,
-          unit: u,
-          qty: '',
-          purchaseRate: '',
-          rate: '',
-          otherCost: copy[rowIdx].otherCost ?? '',
-        };
+        copy[rowIdx] = pickedRow(copy[rowIdx], match.product, val);
       } else {
         copy[rowIdx] = {
           ...copy[rowIdx],
           code: val,
           productId: '',
           name: '',
+          service: undefined,
           qty: '',
           purchaseRate: '',
           rate: '',
@@ -713,21 +716,10 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   }, [findProductByCode]);
 
   // Product selection
-  const onSelectProduct = useCallback((rowIdx: number, p: Product) => {
+  const onSelectProduct = useCallback((rowIdx: number, p: Product | ServiceItem) => {
     setItems(prev => {
       const copy = [...prev];
-      const u = copy[rowIdx].unit || 'medium';
-      copy[rowIdx] = {
-        ...copy[rowIdx],
-        code: p.code?.trim() ?? '',
-        productId: p.id,
-        name: p.name,
-        unit: u,
-        qty: '',
-        purchaseRate: '',
-        rate: '',
-        otherCost: copy[rowIdx].otherCost ?? '',
-      };
+      copy[rowIdx] = pickedRow(copy[rowIdx], p, p.code?.trim() ?? '');
       return copy;
     });
     setActiveItemDropdownIdx(null);
@@ -780,14 +772,14 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       seq.push('billDate');
     }
 
-    items.forEach((_, idx) => {
+    items.forEach((item, idx) => {
       seq.push(`code_${idx}`);
       seq.push(`qty_${idx}`);
-      if (isSale) {
+      if (isSale && !item.service) {
         seq.push(`purchaseRate_${idx}`);
       }
       seq.push(`rate_${idx}`);
-      if (!isSale) {
+      if (!isSale && !item.service) {
         seq.push(`otherCost_${idx}`);
         seq.push(`transportCost_${idx}`);
       }
@@ -808,20 +800,21 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       const nextKey = seq[currentIdx + 1];
       inputRefs.current[nextKey]?.focus();
       setFocusedField(nextKey);
-    } else if (isSale ? currentKey.startsWith('rate_') : currentKey.startsWith('transportCost_')) {
-      // Add a product row after the last purchase cost field.
+    } else if (currentKey.startsWith('rate_') || (!isSale && currentKey.startsWith('transportCost_'))) {
+      // Add a product row after the last field of the last row (a service row ends at its rate).
       addNewRow(true);
     }
   }, [getNavSequence, addNewRow, isSale]);
 
-  const getVisibleProducts = useCallback((query: string) => {
+  const getVisibleProducts = useCallback((query: string): (Product | ServiceItem)[] => {
     const normalized = query.trim().toLowerCase();
-    if (!normalized) return products;
-    return products.filter(product =>
+    const all = [...products, ...services];
+    if (!normalized) return all;
+    return all.filter(product =>
       product.name.toLowerCase().startsWith(normalized) ||
       (product.code ?? '').trim().toLowerCase().startsWith(normalized)
     );
-  }, [products]);
+  }, [products, services]);
 
   const focusPrevField = useCallback((currentKey: string) => {
     const seq = getNavSequence();
@@ -950,6 +943,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   });
 
   function reviewLine(item: FormItemLine) {
+    if (item.service) return { item, ...invoiceServiceLine({ name: item.name, qty: parseNum(item.qty), rate: parseNum(item.rate), amount: rowAmount(item) }, n, mr, m) };
     const product = products.find(p => p.id === item.productId || p.name === item.name);
     const unit = item.unit || 'medium';
     const per = kgPerUnit(product, unit);
@@ -985,7 +979,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       lines,
       quantityTotals: invoiceQuantityTotals(lines, n),
       paid: m(totalPaid + selectedAdvance),
-      ...tradeInvoiceSummary({ total, discount: numDiscount, otherExpense: isSale ? 0 : numOtherExpense, due: invoiceDue - selectedAdvance, previousDue: prevDue, currentDue: totalDue }, paidEntries, lang, mr, isSale ? [] : ['discount', 'otherExpense']),
+      ...tradeInvoiceSummary({ total, discount: numDiscount, otherExpense: isSale ? 0 : numOtherExpense, due: invoiceDue - selectedAdvance, previousDue: prevDue, currentDue: totalDue }, paidEntries, lang, mr, isSale ? [] : ['discount']),
       advanceSummary: overpaidAdvance > 0 ? { label: tx('অগ্রিম', 'Advance'), amount: mr(overpaidAdvance) } : undefined,
     };
     preview.document.write(buildInvoiceHTML(doc));
@@ -1021,7 +1015,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
           const price = `${columns.rate}/${lang === 'bn' ? 'বস্তা' : 'bag'}`;
           return { name: it.productName, detail: `${quantity} • ${price}`, ...columns, total: m(it.qtyKg * it.rate) };
-        });
+        }).concat((d.services ?? []).map(s => invoiceServiceLine(s, n, mr, m)));
         const doc: InvData = {
           no: (d.invoiceNo ?? '').toString(),
           date: lang === 'bn' ? localeDigits(d.date, lang) : d.date,
@@ -1032,7 +1026,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           quantityTotals: invoiceQuantityTotals(lines, n),
           paid: m(paymentTotals.paid),
           ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSaleKind ? 0 : pd.otherExpense, due: paymentTotals.due, previousDue, currentDue },
-            savedInvoicePaidEntries(d, moneyAccounts), lang, mr, isSaleKind ? [] : ['discount', 'otherExpense']),
+            savedInvoicePaidEntries(d, moneyAccounts), lang, mr, isSaleKind ? [] : ['discount']),
           next: d.nextDate,
           extra: belowCostLoss > 0 ? [{
             label: tx('ক্রয়দরের নিচে বিক্রির লোকসান', 'Loss on below-cost items'),
@@ -1079,8 +1073,18 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       const enteredRate = parseNum(it.rate);
       return !(enteredRate > 0);
     });
+    if (validLines.some(it => it.service && parseNum(it.qty) < 0)) {
+      showFormError(tx('সার্ভিসের পরিমাণ ০ এর বেশি হতে হবে।', 'Service quantity must be greater than zero.'));
+      return;
+    }
     if (hasInvalidLine) {
       showFormError(isSale ? tx('পণ্যের সঠিক বিক্রয় দর দিন।', 'Enter a valid sale rate.') : tx('পণ্যের সঠিক ক্রয় দর দিন।', 'Enter a valid purchase rate.'));
+      return;
+    }
+
+    const addedValue = validLines.reduce((sum, it) => sum + (it.service ? rowAmount(it) : Math.max(0, rowAmount(it))), 0);
+    if (validLines.some(it => it.service === 'deduct') && addedValue - (isSale ? numDiscount : 0) < -0.009) {
+      showFormError(tx('সার্ভিসের বাদ দেওয়া টাকা ইনভয়েসের মোটের চেয়ে বেশি হতে পারবে না।', 'Service deductions cannot be more than the invoice total.'));
       return;
     }
 
@@ -1155,7 +1159,8 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
         isoDate = `${dParts[3]}-${dParts[2].padStart(2, '0')}-${dParts[1].padStart(2, '0')}`;
       }
 
-      const processedLines = validLines.map(l => {
+      const serviceLines = validLines.filter(l => l.service).map(l => ({ serviceId: l.productId, qty: parseNum(l.qty), rate: parseNum(l.rate) }));
+      const processedLines = validLines.filter(l => !l.service).map(l => {
         let pId = l.productId;
         let prod = products.find(p => p.id === pId);
         if (!pId || !prod) {
@@ -1208,6 +1213,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
         const payload = {
           customerId: effectivePartyId || undefined,
           lines: processedLines,
+          services: serviceLines,
           discount: numDiscount,
           paid: totalPaid,
           transportPaid: numTransport,
@@ -1227,6 +1233,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           discount: numDiscount,
           otherExpense: numOtherExpense,
           lines: processedLines,
+          services: serviceLines,
           paid: totalPaid,
           accountId: chosenAccountId,
           payments: paymentLines.map(({ accountId, amount }) => ({ accountId, amount })),
@@ -2131,13 +2138,12 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           {/* Table Rows */}
           {items.map((row, rowIdx) => {
             const rowQty = parseNum(row.qty);
-            const rowRate = parseNum(row.rate);
-            const rowProduct = products.find(p => p.id === row.productId || p.name === row.name);
+            const rowProduct = row.service ? undefined : products.find(p => p.id === row.productId || p.name === row.name);
             const bagKg = rowProduct?.mediumBagKg || 50;
             const per = kgPerUnit(rowProduct, row.unit || 'medium');
-            const rowTotal = Math.round(rowQty * rowRate);
+            const rowTotal = Math.round(rowAmount(row));
             const basePurchaseRate = rowProduct ? Math.round((rowProduct.cost || 0) * per) : 0;
-            const rowKg = rowQty !== 0 ? Math.round(rowQty * per * 100) / 100 : 0;
+            const rowKg = !row.service && rowQty !== 0 ? Math.round(rowQty * per * 100) / 100 : 0;
             const isReturnLine = rowQty < 0;
 
             return (
@@ -2213,7 +2219,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       <ScrollView style={{ maxHeight: 200 }} keyboardShouldPersistTaps="handled">
                         {getVisibleProducts(row.code).length ? getVisibleProducts(row.code).map((p, visibleIdx) => {
                           const pCode = p.code?.trim() ?? '';
-                          const pBagKg = p.mediumBagKg || 50;
+                          const pBagKg = isServiceItem(p) ? 0 : p.mediumBagKg || 50;
                           return (
                             <TouchableOpacity
                               key={p.id}
@@ -2227,9 +2233,11 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                             >
                               <View style={{ flex: 1 }}>
                                 <Text style={styles.dropdownItemText}>{p.name}</Text>
-                                <Text style={styles.dropdownItemSub}>
+                                {isServiceItem(p) ? <Text style={[styles.dropdownItemSub, { color: p.effect === 'deduct' ? '#DC2626' : '#047857' }]}>
+                                  {tx('সার্ভিস', 'Service')} • {p.effect === 'deduct' ? tx('মোট থেকে বাদ যাবে', 'Deducted from total') : tx('মোটের সাথে যোগ হবে', 'Added to total')}{pCode ? ` • ${tx('কোড:', 'Code:')} ${lang === 'bn' ? toBnDigits(pCode) : pCode}` : ''}
+                                </Text> : <Text style={styles.dropdownItemSub}>
                         {tx('কোড:', 'Code:')} {lang === 'bn' ? toBnDigits(pCode) : pCode} • {tx('স্টক:', 'Stock:')} {n(p.qty)} {tx('কেজি', 'kg')} ({n(Math.round(p.qty / pBagKg))} {tx('বস্তা', 'bags')}) • {tx('প্রতি বস্তা:', 'Per bag:')} {n(pBagKg)} {tx('কেজি', 'kg')}
-                                </Text>
+                                </Text>}
                               </View>
                             </TouchableOpacity>
                           );
@@ -2279,6 +2287,10 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                         {tx('স্টক:', 'Stock:')} {n(Math.round(rowProduct.qty / bagKg))} {tx('বস্তা', 'bags')}
                         </Text>
                       </View>
+                    ) : row.service ? (
+                      <Text style={{ fontSize: 11, fontWeight: '700', marginLeft: 8, color: row.service === 'deduct' ? '#DC2626' : '#047857' }} numberOfLines={1}>
+                        {row.service === 'deduct' ? tx('সার্ভিস (−)', 'Service (−)') : tx('সার্ভিস (+)', 'Service (+)')}
+                      </Text>
                     ) : null}
                   </View>
                 </View>
@@ -2319,7 +2331,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       { height: 40, width: '100%', textAlign: 'center' },
                       isInputFocused(`qty_${rowIdx}`) && styles.inputFocusedGlow,
                     ]}
-                    placeholder={tx('বস্তা', 'Bags')}
+                    placeholder={row.service ? tx('পরিমাণ', 'Qty') : tx('বস্তা', 'Bags')}
                     placeholderTextColor="#94A3B8"
                     keyboardType="numeric"
                     returnKeyType="next"
@@ -2344,13 +2356,13 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       fontWeight: '800',
                       color: isReturnLine ? '#DC2626' : (rowKg > 0 ? '#0284C7' : '#94A3B8'),
                     }}>
-                      {rowKg !== 0 ? `${rowKg < 0 ? '-' : ''}${toBnDigits(String(Math.abs(rowKg)))} কেজি` : '০ কেজি'}
+                      {row.service ? '—' : rowKg !== 0 ? `${rowKg < 0 ? '-' : ''}${toBnDigits(String(Math.abs(rowKg)))} কেজি` : '০ কেজি'}
                     </Text>
                   </View>
                 </View>
 
                 {/* Avg Purchase Price (Editable on sale by admin) */}
-                {isSale && (
+                {isSale && row.service ? <View style={[styles.td, { width: 120 }]} /> : isSale && (
                   <View style={[styles.td, { width: 120, alignItems: 'center' }]}>
                     <TextInput
                       ref={el => (inputRefs.current[`purchaseRate_${rowIdx}`] = el)}
@@ -2410,7 +2422,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       }
                       if (e.nativeEvent?.key === 'Tab' && !e.nativeEvent?.shiftKey) {
                         e.preventDefault?.();
-                        if (!isSale) {
+                        if (!isSale && !row.service) {
                           inputRefs.current[`otherCost_${rowIdx}`]?.focus();
                           setFocusedField(`otherCost_${rowIdx}`);
                         } else if (rowIdx < items.length - 1) {
@@ -2429,7 +2441,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       { height: 40, width: '100%', textAlign: 'center' },
                       isInputFocused(`rate_${rowIdx}`) && styles.inputFocusedGlow,
                     ]}
-                    placeholder={isSale ? 'বিক্রয় দর লিখুন' : 'ক্রয় দর লিখুন'}
+                    placeholder={row.service ? tx('দর লিখুন', 'Enter rate') : isSale ? 'বিক্রয় দর লিখুন' : 'ক্রয় দর লিখুন'}
                     placeholderTextColor="#94A3B8"
                     keyboardType="default"
                     returnKeyType="next"
@@ -2437,7 +2449,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                 </View>
 
                 {/* Other Cost per Bag (Purchase Mode only) */}
-                {!isSale && (
+                {!isSale && row.service ? <View style={[styles.td, { width: 130 }]} /> : !isSale && (
                   <View style={[styles.td, { width: 130, alignItems: 'center' }]}>
                     <TextInput
                       ref={el => (inputRefs.current[`otherCost_${rowIdx}`] = el)}
@@ -2481,7 +2493,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                   </View>
                 )}
 
-                {!isSale && (
+                {!isSale && row.service ? <View style={[styles.td, { width: 130 }]} /> : !isSale && (
                   <View style={[styles.td, { width: 130, alignItems: 'center' }]}>
                     <TextInput
                       ref={el => (inputRefs.current[`transportCost_${rowIdx}`] = el)}
@@ -2524,14 +2536,14 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                     { height: 40 },
                     isReturnLine && { backgroundColor: '#FFF1F2', borderColor: '#FDA4AF' },
                   ]}>
-                    <Text style={[styles.tableTotalText, isReturnLine && { color: '#DC2626' }]}>
+                    <Text style={[styles.tableTotalText, (isReturnLine || rowTotal < 0) && { color: '#DC2626' }]}>
                       {rowTotal !== 0 ? m(rowTotal) : '০'}
                     </Text>
                   </View>
                 </View>
 
                 <View style={[styles.td, { width: isSale ? 94 : 48, flexDirection: 'row', gap: 4, alignItems: 'center', justifyContent: 'center' }]}>
-                  {isSale && (
+                  {isSale && !row.service && (
                     <Pressable
                       accessibilityRole="checkbox"
                       accessibilityLabel={tx(`ল্যান্ডিং খরচের বস্তার হিসাবে সারি ${toBnDigits(String(rowIdx + 1))} অন্তর্ভুক্ত করুন`, `Include row ${rowIdx + 1} in landing bag count`)}
@@ -2575,11 +2587,11 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
               <Text style={{ fontSize: 14, fontWeight: '700', color: '#0F172A' }}>
                   {tx('মোট পরিমাণ:', 'Total quantity:')}{' '}
                 <Text style={{ color: '#1c70b9', fontWeight: '800' }}>
-                    {lang === 'bn' ? toBnDigits(String(Math.round(items.reduce((sum, it) => sum + parseNum(it.qty), 0)))) : Math.round(items.reduce((sum, it) => sum + parseNum(it.qty), 0))} {tx('বস্তা', 'bags')}
+                    {lang === 'bn' ? toBnDigits(String(Math.round(goods.reduce((sum, it) => sum + parseNum(it.qty), 0)))) : Math.round(goods.reduce((sum, it) => sum + parseNum(it.qty), 0))} {tx('বস্তা', 'bags')}
                 </Text>
                 {' '}(
                 <Text style={{ color: '#059669', fontWeight: '800' }}>
-                  {toBnDigits(String(Math.round(items.reduce((sum, it) => {
+                  {toBnDigits(String(Math.round(goods.reduce((sum, it) => {
                     const prod = products.find(p => p.id === it.productId || p.name === it.name);
                     const per = kgPerUnit(prod, it.unit || 'medium');
                     return sum + parseNum(it.qty) * per;
@@ -2587,10 +2599,10 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                 </Text>
                 )
               </Text>
-              {items.some(it => parseNum(it.qty) < 0) && (
+              {goods.some(it => parseNum(it.qty) < 0) && (
                 <View style={{ backgroundColor: '#FEF2F2', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 6, borderWidth: 1, borderColor: '#FECACA' }}>
                   <Text style={{ fontSize: 12, fontWeight: '800', color: '#DC2626' }}>
-                    {isSale ? 'বিক্রয় ফেরত' : 'ক্রয় ফেরত'}: {toBnDigits(String(Math.abs(items.filter(it => parseNum(it.qty) < 0).reduce((s, it) => s + parseNum(it.qty), 0))))} বস্তা
+                    {isSale ? 'বিক্রয় ফেরত' : 'ক্রয় ফেরত'}: {toBnDigits(String(Math.abs(goods.filter(it => parseNum(it.qty) < 0).reduce((s, it) => s + parseNum(it.qty), 0))))} বস্তা
                   </Text>
                 </View>
               )}
@@ -2806,7 +2818,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                     {/* 1. TOTAL INVOICE VALUE */}
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#F8FAFC', paddingVertical: 10, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1.5, borderColor: '#E2E8F0', marginBottom: 10 }}>
                       <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E293B' }}>{tx('মোট ইনভয়েস মূল্য:', 'Invoice total:')}</Text>
-                      <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F172A' }}>৳{localeDigits(String(Math.round(totalProductValue)), lang)}</Text>
+                      <Text testID="modal-invoice-total" style={{ fontSize: 18, fontWeight: '900', color: '#0F172A' }}>৳{localeDigits(String(Math.round(totalProductValue + (isSale ? 0 : numOtherExpense))), lang)}</Text>
                     </View>
 
                     {/* Every active cash and bank account gets its own payment amount. */}

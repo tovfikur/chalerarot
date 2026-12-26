@@ -3,6 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import { settings } from './routes/settings';
 import { products } from './routes/products';
+import { services } from './routes/services';
 import { customers, vendors } from './routes/parties';
 import { tx } from './routes/transactions';
 import { reports } from './routes/reports';
@@ -51,6 +52,7 @@ app.use('/api/settings', (req, res, next) => req.method === 'GET' ? next() : req
 app.use('/api/activity', activity);
 
 app.use('/api/products', products);
+app.use('/api/services', services);
 app.use('/api/customers', customers);
 app.use('/api/vendors', vendors);
 app.use('/api', tx);

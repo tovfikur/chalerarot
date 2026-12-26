@@ -1169,14 +1169,23 @@ export function AccountsDashboard({ go, focus, onFocusDone, onEditTransaction }:
         label('Status', 'অবস্থা'),
         label('Note', 'নোট'),
       ];
+      type ReportLine = NonNullable<PurchaseRec['items']>[number] & { amount?: number };
+      // Products first, then service lines (no KG, signed amount).
+      const reportLines = (row: SaleRec | PurchaseRec): ReportLine[] => {
+        const lines: ReportLine[] = [
+          ...(row.items ?? []),
+          ...(row.services ?? []).map(s => ({ productId: '', productName: s.name, productCode: s.code, unit: '', enteredQty: s.qty, qtyKg: 0, rate: s.rate, amount: s.amount })),
+        ];
+        return lines.length ? lines : [{ productId: '', productName: '', productCode: '', unit: '', enteredQty: 0, qtyKg: 0, rate: 0 }];
+      };
       const salesRows = (records: SaleRec[]): ReportRow[] => records.flatMap(row => {
         const party = customers.find(customer => customer.id === row.customerId);
         const directPayments = cTx.filter(tx => tx.kind === 'payment' && tx.saleId === row.id);
         const cashPaid = row.cashPaid ?? directPayments.filter(tx => (tx.method ?? 'cash') === 'cash').reduce((sum, tx) => sum + tx.amount, 0);
         const bankPaid = row.bankPaid ?? directPayments.filter(tx => tx.method && tx.method !== 'cash').reduce((sum, tx) => sum + tx.amount, 0);
-        const itemLines = row.items?.length ? row.items : [{ productId: '', productName: '', productCode: '', unit: '', enteredQty: 0, qtyKg: 0, rate: 0 }];
+        const itemLines = reportLines(row);
         return itemLines.map((item, index) => {
-          const lineTotal = item.qtyKg * item.rate;
+          const lineTotal = item.amount ?? item.qtyKg * item.rate;
           const bagRate = item.enteredQty > 0 ? lineTotal / item.enteredQty : item.rate;
           return {
             label: row.invoiceNo ?? row.id,
@@ -1234,9 +1243,9 @@ export function AccountsDashboard({ go, focus, onFocusDone, onEditTransaction }:
         const cashPaid = row.cashPaid ?? directPayments.filter(tx => (tx.method ?? 'cash') === 'cash').reduce((sum, tx) => sum + tx.amount, 0);
         const bankPaid = row.bankPaid ?? directPayments.filter(tx => tx.method && tx.method !== 'cash').reduce((sum, tx) => sum + tx.amount, 0);
         const note = row.paymentNote ?? [...new Set(directPayments.map(tx => tx.note?.trim()).filter(Boolean))].join(' · ');
-        const itemLines = row.items?.length ? row.items : [{ productId: '', productName: '', productCode: '', unit: '', enteredQty: 0, qtyKg: 0, rate: 0 }];
+        const itemLines = reportLines(row);
         return itemLines.map((item, index) => {
-          const lineTotal = item.qtyKg * item.rate;
+          const lineTotal = item.amount ?? item.qtyKg * item.rate;
           const bagRate = item.enteredQty > 0 ? lineTotal / item.enteredQty : item.rate;
           return {
             label: row.invoiceNo ?? row.id,

@@ -1,12 +1,13 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, StyleSheet, Modal, Platform, Alert } from 'react-native';
 import { useApp, Product } from '../store';
-import { api, StockAdjustmentHistoryRow } from '../api';
+import { api, ServiceItem, StockAdjustmentHistoryRow } from '../api';
 import { toBnDigits, useNum, RequiredLabel } from '../ui';
 import { toEnDigits, normalizeInput, parseNum } from '../bn';
 import { AppIcon, icons } from '../icons';
 import { BulkUploadModal } from '../BulkUploadModal';
 import { showEntryError } from '../entryDialog';
+import { ServiceModal } from './ServiceModal';
 import {
   exportStockExcel,
   exportStockPDF,
@@ -17,13 +18,13 @@ import {
 } from '../stockReport';
 
 export function StockDashboard() {
-  const { t, lang, products, stockTx, saveProduct, adjustStock, deleteProduct } = useApp();
+  const { t, lang, products, services, stockTx, deleteService, saveProduct, adjustStock, deleteProduct } = useApp();
   const label = (bn: string, en: string) => lang === 'bn' ? bn : en;
   const digits = (value: string | number) => lang === 'bn' ? toBnDigits(String(value)) : String(value);
   const n = useNum();
 
   // Active view tab: 'products' | 'movements' | 'audit'
-  const [activeTab, setActiveTab] = useState<'products' | 'movements' | 'audit'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'services' | 'movements' | 'audit'>('products');
 
   // Search & filter
   const [codeQuery, setCodeQuery] = useState('');
@@ -37,6 +38,10 @@ export function StockDashboard() {
   // Add Product Modal
   const [modalOpen, setModalOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [serviceOpen, setServiceOpen] = useState(false);
+  const [editingService, setEditingService] = useState<ServiceItem | null>(null);
+  const [confirmServiceId, setConfirmServiceId] = useState<string | null>(null);
+  const [deletingService, setDeletingService] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
@@ -249,8 +254,25 @@ export function StockDashboard() {
     return list;
   }, [auditRows, showOnlyDiscrepancies, codeQuery, nameQuery]);
 
+  const filteredServices = useMemo(() => {
+    const code = codeQuery.trim().toLowerCase();
+    const name = nameQuery.trim().toLowerCase();
+    return services.filter(s => (!code || (s.code ?? '').trim().toLowerCase().startsWith(code)) && (!name || s.name.toLowerCase().startsWith(name)));
+  }, [services, codeQuery, nameQuery]);
+  const openService = (service: ServiceItem | null) => { setEditingService(service); setConfirmServiceId(null); setServiceOpen(true); };
+  const removeService = async (id: string) => {
+    if (deletingService) return;
+    setDeletingService(true);
+    try {
+      await deleteService(id);
+      setConfirmServiceId(null);
+    } catch (error) {
+      showEntryError(lang, error instanceof Error ? error.message : label('সার্ভিস মুছে ফেলা যায়নি।', 'The service could not be deleted.'));
+    } finally { setDeletingService(false); }
+  };
+
   // Pagination for current view
-  const currentTotalRows = activeTab === 'audit' ? filteredAuditRows.length : filteredRows.length;
+  const currentTotalRows = activeTab === 'audit' ? filteredAuditRows.length : activeTab === 'services' ? filteredServices.length : filteredRows.length;
   const totalPages = Math.max(1, Math.ceil(currentTotalRows / pageSize));
   const visiblePages = Array.from(new Set([1, page - 1, page, page + 1, totalPages]
     .filter(p => p >= 1 && p <= totalPages))).sort((a, b) => a - b);
@@ -588,6 +610,20 @@ export function StockDashboard() {
 
           <TouchableOpacity
             onPress={() => {
+              setActiveTab('services');
+              setPage(1);
+            }}
+            testID="stock-tab-services"
+            style={[styles.tabBtn, activeTab === 'services' ? styles.tabBtnActive : styles.tabBtnInactive]}
+          >
+            <AppIcon name={icons.other} size={18} iconColor={activeTab === 'services' ? '#fff' : '#0F172A'} />
+            <Text style={[styles.tabBtnText, activeTab === 'services' ? styles.tabBtnTextActive : styles.tabBtnTextInactive]}>
+              {label('সার্ভিস তালিকা', 'Services')}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => {
               setActiveTab('movements');
               setPage(1);
             }}
@@ -676,11 +712,21 @@ export function StockDashboard() {
                 <Text style={[styles.outlineActionBtnText, { color: '#16A34A', fontWeight: '700' }]}>{label('অডিট শিট (Excel)', 'Audit sheet (Excel)')}</Text>
               </TouchableOpacity>
             </>
+          ) : activeTab === 'services' ? (
+            <TouchableOpacity onPress={() => openService(null)} testID="stock-add-service" accessibilityRole="button" style={styles.addProductGreenBtn}>
+              <AppIcon name={icons.add} size={18} iconColor="#fff" />
+              <Text style={styles.addProductGreenBtnText}>{label('সার্ভিস যোগ করুন', 'Add service')}</Text>
+            </TouchableOpacity>
           ) : (
             <>
               <TouchableOpacity onPress={() => setModalOpen(true)} style={styles.addProductGreenBtn}>
                 <AppIcon name={icons.add} size={18} iconColor="#fff" />
                 <Text style={styles.addProductGreenBtnText}>{label('পণ্য যোগ করুন', 'Add product')}</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity onPress={() => openService(null)} testID="stock-add-service" accessibilityRole="button" style={[styles.outlineActionBtn, { borderColor: '#1c70b9' }]}>
+                <AppIcon name={icons.add} size={18} iconColor="#1c70b9" />
+                <Text style={[styles.outlineActionBtnText, { color: '#1c70b9', fontWeight: '700' }]}>{label('সার্ভিস যোগ করুন', 'Add service')}</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -713,12 +759,12 @@ export function StockDashboard() {
           <View style={[styles.searchInputWrap, { flex: 1, minWidth: 220 }]}>
             <AppIcon name={icons.search} size={18} iconColor="#94A3B8" />
             <TextInput value={codeQuery} onChangeText={v => { setCodeQuery(v); setPage(1); }} style={styles.filterTextInput}
-              placeholder={label('সঠিক পণ্য কোড', 'Exact product code')} accessibilityLabel="Exact product code" />
+              placeholder={activeTab === 'services' ? label('সার্ভিস কোড', 'Service code') : label('সঠিক পণ্য কোড', 'Exact product code')} accessibilityLabel="Exact product code" />
           </View>
           <View style={[styles.searchInputWrap, { flex: 1, minWidth: 220 }]}>
             <AppIcon name={icons.search} size={18} iconColor="#94A3B8" />
             <TextInput value={nameQuery} onChangeText={v => { setNameQuery(v); setPage(1); }} style={styles.filterTextInput}
-              placeholder={label('পণ্যের নাম খুঁজুন', 'Search product name')} accessibilityLabel="Search product name" />
+              placeholder={activeTab === 'services' ? label('সার্ভিসের নাম খুঁজুন', 'Search service name') : label('পণ্যের নাম খুঁজুন', 'Search product name')} accessibilityLabel="Search product name" />
           </View>
         </View>
 
@@ -735,7 +781,7 @@ export function StockDashboard() {
               {label('শুধু অমিলগুলো দেখান', 'Show discrepancies only')} ({digits(auditSummary.discrepancyCount)})
             </Text>
           </TouchableOpacity>
-        ) : (
+        ) : activeTab === 'services' ? null : (
           <View style={styles.categoryDropdownWrap}>
             <Text style={styles.categoryDropdownText}>{label('সব পণ্য', 'All products')}</Text>
             <AppIcon name={icons.chevR} size={18} iconColor="#64748B" />
@@ -814,6 +860,61 @@ export function StockDashboard() {
                   >
                     <AppIcon name={icons.edit} size={18} iconColor="#1c70b9" />
                   </TouchableOpacity>
+                </View>
+              </View>
+            ))}
+          </>
+        ) : activeTab === 'services' ? (
+          <>
+            <View style={styles.tableHeaderRow}>
+              <Text style={[styles.th, { width: 50, textAlign: 'center' }]}>#</Text>
+              <Text style={[styles.th, { flex: 1.2 }]}>{label('সার্ভিস কোড', 'Service code')}</Text>
+              <Text style={[styles.th, { flex: 2.6 }]}>{label('সার্ভিসের নাম', 'Service name')}</Text>
+              <Text style={[styles.th, { flex: 2 }]}>{label('ইনভয়েসে হিসাব', 'Effect on invoice')}</Text>
+              <Text style={[styles.th, { flex: 1.4, textAlign: 'right' }]}>{label('সাধারণ দর (৳)', 'Default rate (৳)')}</Text>
+              <Text style={[styles.th, { width: 150, textAlign: 'center' }]}>{label('অ্যাকশন', 'Actions')}</Text>
+            </View>
+            {filteredServices.length === 0 ? (
+              <View style={{ padding: 36, alignItems: 'center' }}>
+                <Text style={styles.cellMuted}>{services.length ? label('কোনো সার্ভিস পাওয়া যায়নি।', 'No services found.') : label('এখনো কোনো সার্ভিস যোগ করা হয়নি।', 'No services added yet.')}</Text>
+              </View>
+            ) : filteredServices.slice((page - 1) * pageSize, page * pageSize).map((service, idx) => (
+              <View key={service.id} style={styles.tableDataRow} testID={`service-row-${service.id}`}>
+                <View style={[styles.td, { width: 50, alignItems: 'center' }]}>
+                  <Text style={styles.cellMuted}>{digits((page - 1) * pageSize + idx + 1)}</Text>
+                </View>
+                <View style={[styles.td, { flex: 1.2 }]}><Text style={styles.cellBold}>{service.code || '—'}</Text></View>
+                <View style={[styles.td, { flex: 2.6 }]}><Text style={styles.cellName}>{service.name}</Text></View>
+                <View style={[styles.td, { flex: 2 }]}>
+                  <Text style={[styles.cellBold, { color: service.effect === 'deduct' ? '#DC2626' : '#16A34A' }]}>
+                    {service.effect === 'deduct' ? label('− মোট থেকে বাদ যাবে', '− Deducted from total') : label('+ মোটের সাথে যোগ হবে', '+ Added to total')}
+                  </Text>
+                </View>
+                <View style={[styles.td, { flex: 1.4, alignItems: 'flex-end' }]}>
+                  <Text style={styles.cellBold}>{service.rate ? `৳${digits(service.rate.toLocaleString(lang === 'bn' ? 'en-IN' : 'en-US'))}` : '—'}</Text>
+                </View>
+                <View style={[styles.td, { width: 150, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6 }]}>
+                  {confirmServiceId === service.id ? (
+                    <>
+                      <TouchableOpacity onPress={() => removeService(service.id)} disabled={deletingService} testID={`confirm-delete-service-${service.id}`} accessibilityRole="button"
+                        style={{ backgroundColor: '#DC2626', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, opacity: deletingService ? 0.6 : 1 }}>
+                        <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{label('মুছুন', 'Delete')}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => setConfirmServiceId(null)} disabled={deletingService} accessibilityRole="button"
+                        style={{ backgroundColor: '#F1F5F9', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8 }}>
+                        <Text style={{ color: '#475569', fontSize: 12, fontWeight: '700' }}>{label('বাতিল', 'Cancel')}</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <>
+                      <TouchableOpacity onPress={() => openService(service)} testID={`edit-service-${service.id}`} accessibilityRole="button" accessibilityLabel={`${label('সম্পাদনা', 'Edit')} ${service.name}`} style={styles.eyeActionButton}>
+                        <AppIcon name={icons.edit} size={18} iconColor="#1c70b9" />
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => setConfirmServiceId(service.id)} testID={`delete-service-${service.id}`} accessibilityRole="button" accessibilityLabel={`${label('মুছুন', 'Delete')} ${service.name}`} style={[styles.eyeActionButton, { backgroundColor: '#FEE2E2' }]}>
+                        <AppIcon name={icons.del} size={18} iconColor="#DC2626" />
+                      </TouchableOpacity>
+                    </>
+                  )}
                 </View>
               </View>
             ))}
@@ -1014,8 +1115,8 @@ export function StockDashboard() {
         <View style={styles.paginationFooter}>
           <Text style={styles.footerCountText}>
             {label(
-              `${currentTotalRows ? toBnDigits(String((page - 1) * pageSize + 1)) : '০'}–${toBnDigits(String(Math.min(page * pageSize, currentTotalRows)))} / ${toBnDigits(String(currentTotalRows))} টি পণ্য`,
-              `Showing ${currentTotalRows ? (page - 1) * pageSize + 1 : 0}–${Math.min(page * pageSize, currentTotalRows)} of ${currentTotalRows} products`,
+              `${currentTotalRows ? toBnDigits(String((page - 1) * pageSize + 1)) : '০'}–${toBnDigits(String(Math.min(page * pageSize, currentTotalRows)))} / ${toBnDigits(String(currentTotalRows))} টি ${activeTab === 'services' ? 'সার্ভিস' : 'পণ্য'}`,
+              `Showing ${currentTotalRows ? (page - 1) * pageSize + 1 : 0}–${Math.min(page * pageSize, currentTotalRows)} of ${currentTotalRows} ${activeTab === 'services' ? 'services' : 'products'}`,
             )}
           </Text>
 
@@ -1099,6 +1200,12 @@ export function StockDashboard() {
         </View>
       )}
 
+      <ServiceModal
+        visible={serviceOpen}
+        service={editingService}
+        onClose={() => setServiceOpen(false)}
+        onSaved={() => { setServiceOpen(false); setActiveTab('services'); setPage(1); }}
+      />
       {/* Add / Edit Product Modal */}
       <Modal visible={modalOpen} transparent animationType="fade" onRequestClose={() => { setModalOpen(false); setEditingProduct(null); }}>
         <View style={styles.modalBackdrop}>
@@ -1743,6 +1850,9 @@ const styles = StyleSheet.create({
   rightActionGroup: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    flexShrink: 1,
+    justifyContent: 'flex-end',
     gap: 10,
   },
   addProductGreenBtn: {

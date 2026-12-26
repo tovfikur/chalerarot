@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Router, Request, Response } from 'express';
 import { db } from '../db';
 import { accountBalance, isAccountType, lockAccount, recordMovement, resolveAccount } from '../money';
@@ -104,6 +105,55 @@ function settlementPlan(record: SalaryTerms, loans: Parameters<typeof planLoanAd
 }
 
 // ---------------------------------------------------------------------------
+// SALARY BY MONTH
+// ---------------------------------------------------------------------------
+
+type SalaryHistory = { basicSalary: number; salaryChanges: { effectivePeriod: number; newSalary: number }[] };
+const bySeq = { orderBy: { seq: 'asc' as const } };
+const periodOf = (year: number, month: number) => year * 100 + month;
+const currentPeriod = () => { const [year, month] = businessToday().split('-').map(Number); return periodOf(year, month); };
+const nextPeriod = (period: number) => (period % 100 === 12 ? period + 89 : period + 1);
+
+/** The basic salary for a YYYYMM month. `salaryChanges` must be in seq order. */
+const salaryFor = (employee: SalaryHistory, period: number) =>
+  employee.salaryChanges.filter(change => change.effectivePeriod <= period).at(-1)?.newSalary ?? employee.basicSalary;
+
+const salaryError = (message: string, code: string, status = 400) => Object.assign(new Error(message), { status, code });
+
+async function lastPaidPeriod(t: TxClient, employeeId: string): Promise<number | null> {
+  const slip = await t.payroll.findFirst({
+    where: { employeeId, paymentStatus: 'paid' },
+    orderBy: [{ payrollYear: 'desc' }, { payrollMonth: 'desc' }],
+    select: { payrollYear: true, payrollMonth: true },
+  });
+  return slip && periodOf(slip.payrollYear, slip.payrollMonth);
+}
+
+/** Put a new basic salary on every unpaid slip from a month onward, keeping its other amounts. */
+async function repriceUnpaidSlips(t: TxClient, employeeId: string, from: number, basicSalary: number) {
+  const year = Math.floor(from / 100);
+  const slips = await t.payroll.findMany({ where: { employeeId, paymentStatus: 'pending',
+    OR: [{ payrollYear: { gt: year } }, { payrollYear: year, payrollMonth: { gte: from % 100 } }] } });
+  const loans = await t.employeeLoan.findMany({ where: { employeeId, status: 'disbursed', remainingBalance: { gt: 0 } }, orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }] });
+  for (const slip of slips) {
+    const { loanAdjustment, netSalary } = settlementPlan({ ...slip, basicSalary }, loans);
+    await t.payroll.update({ where: { id: slip.id }, data: { basicSalary, loanAdjustment, netSalary } });
+  }
+  return slips.length;
+}
+
+/** Record a salary change. The caller holds the payroll lock. */
+async function addSalaryChange(t: TxClient, change: { id: string; employeeId: string; effectivePeriod: number; previousSalary: number; newSalary: number; note: string | null }) {
+  const { employeeId, effectivePeriod, newSalary } = change;
+  if (!(newSalary > 0) || newSalary >= 1e12) throw salaryError('নতুন বেতন ০-এর বেশি হতে হবে।', 'INVALID_SALARY');
+  const paid = await lastPaidPeriod(t, employeeId);
+  if (paid !== null && effectivePeriod <= paid) throw salaryError('এই মাস বা পরের কোনো মাসের বেতন পরিশোধ হয়ে গেছে। পরের মাস নির্বাচন করুন।', 'PERIOD_PAID', 409);
+  const saved = await t.salaryChange.create({ data: change });
+  const updatedSlips = await repriceUnpaidSlips(t, employeeId, effectivePeriod, newSalary);
+  return { ...saved, updatedSlips };
+}
+
+// ---------------------------------------------------------------------------
 // 1. EMPLOYEES
 // ---------------------------------------------------------------------------
 
@@ -117,6 +167,7 @@ payroll.get('/employees', async (_req: Request, res: Response) => {
         select: { id: true, loanNumber: true, loanAmount: true, monthlyInstallment: true, remainingBalance: true },
         orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
       },
+      salaryChanges: bySeq,
       payrolls: { where: { payrollYear: year, payrollMonth: month }, select: { salaryAdvance: true, basicSalary: true, paymentStatus: true } },
       _count: { select: { loans: true, payrolls: true } },
     },
@@ -134,6 +185,8 @@ payroll.get('/employees', async (_req: Request, res: Response) => {
   const unpaidByEmployee = new Map(unpaid.map(row => [row.employeeId, row]));
   res.json(employees.map(emp => {
     const unpaidSalary = unpaidByEmployee.get(emp.id);
+    const basicSalary = salaryFor(emp, periodOf(year, month));
+    const upcoming = emp.salaryChanges.filter(change => change.effectivePeriod > periodOf(year, month)).at(-1);
     const outstandingLoan = round2(emp.loans.reduce((s, l) => s + l.remainingBalance, 0));
     const totalMonthlyInstallment = round2(emp.loans.reduce((s, l) => s + Math.min(l.monthlyInstallment, l.remainingBalance), 0));
     return {
@@ -142,11 +195,12 @@ payroll.get('/employees', async (_req: Request, res: Response) => {
       name: emp.name,
       phone: emp.phone,
       address: emp.address ?? '',
-      basicSalary: emp.basicSalary,
+      basicSalary,
+      upcomingSalary: upcoming ? { effectivePeriod: upcoming.effectivePeriod, newSalary: upcoming.newSalary } : null,
       isActive: emp.isActive,
       currentSalaryAdvance: emp.payrolls[0]?.salaryAdvance ?? 0,
       advanceAvailable: emp.payrolls[0] && emp.payrolls[0].paymentStatus !== 'pending' ? 0
-        : round2((emp.payrolls[0]?.basicSalary ?? emp.basicSalary) - (emp.payrolls[0]?.salaryAdvance ?? 0)),
+        : round2((emp.payrolls[0]?.basicSalary ?? basicSalary) - (emp.payrolls[0]?.salaryAdvance ?? 0)),
       unpaidSalary: round2(unpaidSalary?._sum.netSalary ?? 0),
       unpaidMonths: unpaidSalary?._count._all ?? 0,
       outstandingLoan,
@@ -192,12 +246,13 @@ payroll.put('/employees/:id', async (req: Request, res: Response) => {
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   const phone = normalizePhone(req.body?.phone);
   const address = typeof req.body?.address === 'string' ? req.body.address.trim() : '';
-  const basicSalary = round2(num(req.body?.basicSalary));
+  // Left out when the salary field was not edited.
+  const basicSalary = req.body?.basicSalary === undefined ? undefined : round2(num(req.body.basicSalary));
   const isActive = req.body?.isActive === undefined ? undefined : Boolean(req.body.isActive);
 
   if (!name || name.length > 120) return fail(res, 400, 'Employee name is required.', 'INVALID_NAME');
   if (!phone || !isValidPhone(phone)) return fail(res, 400, 'A valid phone number is required.', 'INVALID_PHONE');
-  if (!Number.isFinite(basicSalary) || basicSalary <= 0) return fail(res, 400, 'Basic salary must be a positive amount.', 'INVALID_SALARY');
+  if (basicSalary !== undefined && (!Number.isFinite(basicSalary) || basicSalary <= 0)) return fail(res, 400, 'Basic salary must be a positive amount.', 'INVALID_SALARY');
 
   try {
     const updated = await db.$transaction(async t => {
@@ -205,15 +260,105 @@ payroll.put('/employees/:id', async (req: Request, res: Response) => {
       if (!existing) throw Object.assign(new Error('Employee not found.'), { status: 404, code: 'NOT_FOUND' });
       const dup = await t.employee.findFirst({ where: { phone, id: { not: id } } });
       if (dup) throw Object.assign(new Error('Another employee already uses this phone number.'), { status: 409, code: 'DUPLICATE_PHONE' });
-      return t.employee.update({
+      await lockPayroll(t);
+      const employee = await t.employee.findUniqueOrThrow({ where: { id }, include: { salaryChanges: bySeq, _count: { select: { payrolls: true } } } });
+      const period = currentPeriod();
+      let startingSalary = employee.basicSalary;
+      let salaryChange = null;
+      if (basicSalary !== undefined && basicSalary !== salaryFor(employee, period)) {
+        const latest = employee.salaryChanges.at(-1);
+        if (!latest && !employee._count.payrolls) startingSalary = basicSalary; // never on a slip: just correct it
+        else {
+          if (latest && latest.effectivePeriod > period) throw salaryError('সামনের মাসের জন্য একটি বেতন পরিবর্তন নির্ধারিত আছে। আগে সেটি বাতিল করুন।', 'CHANGE_SCHEDULED', 409);
+          const paid = await lastPaidPeriod(t, id);
+          salaryChange = await addSalaryChange(t, {
+            id: randomUUID(), employeeId: id, effectivePeriod: paid !== null && paid >= period ? nextPeriod(paid) : period,
+            previousSalary: latest?.newSalary ?? employee.basicSalary, newSalary: basicSalary, note: null,
+          });
+        }
+      }
+      const saved = await t.employee.update({
         where: { id },
-        data: { name, phone, address: address || null, basicSalary, ...(isActive === undefined ? {} : { isActive }) },
+        data: { name, phone, address: address || null, basicSalary: startingSalary, ...(isActive === undefined ? {} : { isActive }) },
+        include: { salaryChanges: bySeq },
       });
+      return { ...saved, basicSalary: salaryFor(saved, period), salaryChange };
     });
     res.json(updated);
   } catch (e) {
     const err = e as { status?: number; message?: string; code?: string };
     fail(res, err.status ?? 500, err.message ?? 'Could not update employee.', err.code ?? 'INTERNAL_ERROR');
+  }
+});
+
+payroll.get('/employees/:id/salary-changes', async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const employee = await db.employee.findUnique({ where: { id }, include: { salaryChanges: bySeq } });
+  if (!employee) return fail(res, 404, 'Employee not found.', 'NOT_FOUND');
+  const latest = employee.salaryChanges.at(-1);
+  const paid = await lastPaidPeriod(db, id);
+  const earliest = Math.max(paid === null ? 0 : nextPeriod(paid), latest?.effectivePeriod ?? 0);
+  res.json({
+    latestSalary: latest?.newSalary ?? employee.basicSalary,
+    earliestPeriod: earliest || null,
+    canCancelLatest: !!latest && (paid === null || latest.effectivePeriod > paid),
+    changes: [...employee.salaryChanges].reverse(),
+  });
+});
+
+payroll.post('/employees/:id/salary-changes', async (req: Request, res: Response) => {
+  const employeeId = String(req.params.id);
+  const { type, requestId } = req.body ?? {};
+  const amount = round2(num(req.body?.amount));
+  const parsed = req.body?.month && req.body?.year ? parseMonthYear(req.body.month, req.body.year) : null;
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 300) || null : null;
+  if ((type !== 'increment' && type !== 'decrement') || !Number.isFinite(amount) || amount <= 0) return fail(res, 400, 'সঠিক টাকার পরিমাণ দিন।', 'INVALID_AMOUNT');
+  if (!parsed) return fail(res, 400, 'কোন মাস থেকে কার্যকর হবে তা নির্বাচন করুন।', 'INVALID_PERIOD');
+  if (typeof requestId !== 'string' || requestId.length < 8 || requestId.length > 120) return fail(res, 400, 'A request id is required.', 'INVALID_REQUEST');
+  const effectivePeriod = periodOf(parsed.year, parsed.month);
+  try {
+    const change = await db.$transaction(async t => {
+      await lockPayroll(t);
+      const existing = await t.salaryChange.findUnique({ where: { id: requestId } });
+      if (existing) {
+        const signed = round2(existing.newSalary - existing.previousSalary);
+        if (existing.employeeId !== employeeId || existing.effectivePeriod !== effectivePeriod || signed !== (type === 'increment' ? amount : -amount))
+          throw salaryError('This request has already been used.', 'REQUEST_REUSED', 409);
+        return { ...existing, updatedSlips: 0 };
+      }
+      const employee = await t.employee.findUnique({ where: { id: employeeId }, include: { salaryChanges: bySeq } });
+      if (!employee) throw salaryError('Employee not found.', 'NOT_FOUND', 404);
+      if (!employee.isActive) throw salaryError('নিষ্ক্রিয় কর্মচারীর বেতন পরিবর্তন করা যাবে না।', 'EMPLOYEE_INACTIVE');
+      const latest = employee.salaryChanges.at(-1);
+      if (latest && effectivePeriod < latest.effectivePeriod) throw salaryError('সর্বশেষ বেতন পরিবর্তনের আগের মাস নির্বাচন করা যাবে না।', 'BEFORE_LATEST_CHANGE', 409);
+      const previousSalary = latest?.newSalary ?? employee.basicSalary;
+      return addSalaryChange(t, { id: requestId, employeeId, effectivePeriod, previousSalary,
+        newSalary: round2(previousSalary + (type === 'increment' ? amount : -amount)), note });
+    });
+    res.status(201).json(change);
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string };
+    fail(res, err.status ?? 500, err.message ?? 'Salary change failed.', err.code ?? 'SALARY_CHANGE_FAILED');
+  }
+});
+
+payroll.delete('/employees/:id/salary-changes/:changeId', async (req: Request, res: Response) => {
+  const employeeId = String(req.params.id);
+  const id = String(req.params.changeId);
+  try {
+    await db.$transaction(async t => {
+      await lockPayroll(t);
+      const latest = await t.salaryChange.findFirst({ where: { employeeId }, orderBy: { seq: 'desc' } });
+      if (latest?.id !== id) throw salaryError('শুধু সর্বশেষ বেতন পরিবর্তন বাতিল করা যায়।', 'NOT_LATEST_CHANGE', 409);
+      const paid = await lastPaidPeriod(t, employeeId);
+      if (paid !== null && latest.effectivePeriod <= paid) throw salaryError('এই পরিবর্তন অনুযায়ী বেতন পরিশোধ হয়ে গেছে, তাই বাতিল করা যাবে না।', 'PERIOD_PAID', 409);
+      await t.salaryChange.delete({ where: { id } });
+      await repriceUnpaidSlips(t, employeeId, latest.effectivePeriod, latest.previousSalary);
+    });
+    res.json({ id });
+  } catch (e) {
+    const err = e as { status?: number; message?: string; code?: string };
+    fail(res, err.status ?? 500, err.message ?? 'Could not cancel the salary change.', err.code ?? 'SALARY_CHANGE_FAILED');
   }
 });
 
@@ -445,8 +590,14 @@ payroll.get('/history', async (req: Request, res: Response) => {
   res.json(await fetchMonthlyPayrollView(parsed.month, parsed.year, true));
 });
 
+// A salary change can touch many months, so every payroll write takes this lock first.
+async function lockPayroll(t: TxClient) {
+  await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('chalarot-payroll'))`;
+}
+
 // One period lock orders generation, advances and salary settlements before account locks.
 async function lockPayrollPeriod(t: TxClient, year: number, month: number) {
+  await lockPayroll(t);
   await t.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chalarot-payroll-gen:${year}-${month}`}))`;
 }
 
@@ -509,11 +660,11 @@ payroll.post('/advances', async (req: Request, res: Response) => {
           throw Object.assign(new Error('This request has already been used.'), { status: 409 });
         return existing;
       }
-      const employee = await t.employee.findUnique({ where: { id: employeeId } });
+      const employee = await t.employee.findUnique({ where: { id: employeeId }, include: { salaryChanges: bySeq } });
       if (!employee?.isActive) throw Object.assign(new Error('Select an active employee.'), { status: 400 });
       const slip = await t.payroll.findUnique({ where: { employeeId_payrollMonth_payrollYear: { employeeId, payrollMonth: month, payrollYear: year } } });
       if (slip && slip.paymentStatus !== 'pending') throw Object.assign(new Error('Salary for this month is already closed.'), { status: 409 });
-      const basicSalary = slip?.basicSalary ?? employee.basicSalary;
+      const basicSalary = slip?.basicSalary ?? salaryFor(employee, periodOf(year, month));
       const salaryAdvance = round2((slip?.salaryAdvance ?? 0) + amount);
       if (salaryAdvance > basicSalary) throw Object.assign(new Error('Total advances exceed this month’s basic salary.'), { status: 400 });
       await lockAccount(t, accountId);
@@ -549,6 +700,7 @@ payroll.post('/generate', async (req: Request, res: Response) => {
         where: { isActive: true },
         orderBy: { employeeCode: 'asc' },
         include: {
+          salaryChanges: bySeq,
           loans: {
             where: { status: 'disbursed', remainingBalance: { gt: 0 } },
             orderBy: [{ loanDate: 'asc' }, { createdAt: 'asc' }],
@@ -575,8 +727,9 @@ payroll.post('/generate', async (req: Request, res: Response) => {
 
       let createdCount = 0;
       for (const emp of toGenerate) {
-        const { totalAdjustment } = planLoanAdjustments(emp.loans, emp.basicSalary);
-        const netSalary = round2(Math.max(0, emp.basicSalary - totalAdjustment));
+        const basicSalary = salaryFor(emp, periodOf(year, month));
+        const { totalAdjustment } = planLoanAdjustments(emp.loans, basicSalary);
+        const netSalary = round2(Math.max(0, basicSalary - totalAdjustment));
         const payrollNumber = await nextPayrollNumber(t, year, month);
         await t.payroll.create({
           data: {
@@ -584,7 +737,7 @@ payroll.post('/generate', async (req: Request, res: Response) => {
             employeeId: emp.id,
             payrollMonth: month,
             payrollYear: year,
-            basicSalary: emp.basicSalary,
+            basicSalary,
             loanAdjustment: totalAdjustment,
             netSalary,
             paymentStatus: 'pending',

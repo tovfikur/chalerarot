@@ -1,4 +1,4 @@
-import type { InvoicePayment, TxnPayment } from './api';
+import type { InvoicePayment, ServiceLine, TxnPayment } from './api';
 import { toBnDigits } from './ui';
 
 export type UnitNames = { kg: string; small: string; medium: string; large: string; ton: string };
@@ -25,6 +25,8 @@ export type InvData = {
   extra?: { label: string; value: string; tone?: 'loss' }[];
   payments?: { transactionId: string; date?: string; description?: string; accountName?: string; amount: string }[];
   paidRows?: { label: string; amount: string }[];
+  /** Purchase other expense, shown right after the total row with the sum of both. */
+  otherExpense?: { label: string; amount: string; total: string };
   fullyPaid?: boolean;
   hidePay?: boolean;
   /** Sale and purchase invoices: gross total, non-zero settlement rows, invoice due, previous due, current due. */
@@ -45,6 +47,18 @@ export function invoiceProductColumns(
   const bags = byWeight ? item.qtyKg / mediumBagKg : item.enteredQty;
   const kgPerBag = byWeight ? mediumBagKg : bags ? item.qtyKg / bags : 0;
   return { bagCount: bags, qtyKg: item.qtyKg, bags: number(bags), kg: number(item.qtyKg), rate: kgPerBag ? money(item.rate * kgPerBag) : '—' };
+}
+
+// Service line in the same columns as a product. It has no bags or KG, so the quantity totals ignore it.
+export function invoiceServiceLine(
+  service: Pick<ServiceLine, 'name' | 'qty' | 'rate' | 'amount'>,
+  number: (value: number) => string, money: (value: number) => string, total: (value: number) => string,
+) {
+  return {
+    name: service.qty === 1 ? service.name : `${service.name} × ${number(service.qty)}`,
+    detail: `${number(service.qty)} × ${money(service.rate)}`,
+    bagCount: 0, qtyKg: 0, bags: '', kg: '', rate: money(service.rate), total: total(service.amount),
+  };
 }
 
 export function invoiceQuantityTotals(lines: { bagCount: number; qtyKg: number }[], format: (value: number) => string) {
@@ -117,8 +131,8 @@ export function invoicePaidRows(entries: { method: string; amount: number }[], l
     totals.set(method, (totals.get(method) ?? 0) + amount);
   }
   const labels = lang === 'bn'
-    ? { cash: 'ক্যাশ পরিশোধ', bank: 'ব্যাংক পরিশোধ', discount: 'ছাড়', otherExpense: 'অন্যান্য খরচ', transport: 'পরিবহন পেমেন্ট', advance: 'অগ্রিম সমন্বয়', other: 'অন্যান্য পরিশোধ' }
-    : { cash: 'Cash paid', bank: 'Bank paid', discount: 'Discount', otherExpense: 'Other expense', transport: 'Transport payment', advance: 'Advance applied', other: 'Other payments' };
+    ? { cash: 'ক্যাশ পরিশোধ', bank: 'ব্যাংক পরিশোধ', discount: 'ছাড়', transport: 'পরিবহন পেমেন্ট', advance: 'অগ্রিম সমন্বয়', other: 'অন্যান্য পরিশোধ' }
+    : { cash: 'Cash paid', bank: 'Bank paid', discount: 'Discount', transport: 'Transport payment', advance: 'Advance applied', other: 'Other payments' };
   return Object.entries(labels).flatMap(([method, label]) => {
     const amount = totals.get(method) ?? 0;
     return amount || keep.includes(method) ? [{ label, amount: money(amount) }] : [];
@@ -130,15 +144,20 @@ export function invoicePaidRows(entries: { method: string; amount: number }[], l
 export function tradeInvoiceSummary(
   sale: { total: number; discount: number; otherExpense?: number; due: number; previousDue?: number; currentDue?: number },
   paid: { method: string; amount: number }[], lang: 'bn' | 'en', money: (value: number) => string,
-  // Purchase invoices always list discount and other expense, ৳0 included.
+  // Purchase invoices always list the discount, ৳0 included.
   keep: string[] = [],
 ) {
+  const gross = Math.round((sale.total + sale.discount) * 100) / 100;
+  const otherExpense = sale.otherExpense ?? 0;
   return {
     itemizedSummary: true,
-    total: money(Math.round((sale.total + sale.discount) * 100) / 100),
-    paidRows: invoicePaidRows([...paid, { method: 'discount', amount: sale.discount },
-      // Purchase memo amount: shown after the discount, never part of the total or any due.
-      { method: 'otherExpense', amount: sale.otherExpense ?? 0 }], lang, money, keep),
+    total: money(gross),
+    // Purchase memo amount: added to the displayed total only, never to any due.
+    otherExpense: otherExpense > 0 ? {
+      label: lang === 'bn' ? 'অন্যান্য খরচ' : 'Other expense',
+      amount: money(otherExpense), total: money(Math.round((gross + otherExpense) * 100) / 100),
+    } : undefined,
+    paidRows: invoicePaidRows([...paid, { method: 'discount', amount: sale.discount }], lang, money, keep),
     due: money(sale.due),
     fullyPaid: false,
     balanceSummary: sale.previousDue === undefined || sale.currentDue === undefined ? undefined
@@ -183,6 +202,7 @@ export function buildInvoiceText(d: InvData): string {
   out.push(
     '----------------------------------', '',
     ...(d.payments?.length ? [] : [`${L.total}: ${d.total}`]),
+    ...(d.otherExpense ? [`${d.otherExpense.label}: ${d.otherExpense.amount}`, `${L.total}: ${d.otherExpense.total}`] : []),
     ...(d.itemizedSummary ? [...(d.paidRows ?? []).map(row => `${row.label}: ${row.amount}`), `${L.totalDue}: ${d.due}`] : []),
     ...(d.balanceSummary ? [`${L.previousDue}: ${d.balanceSummary.previousDue}`, ...(d.balanceSummary.amount ? [`${L.amount}: ${d.balanceSummary.amount}`] : []), `${L.currentDue}: ${d.balanceSummary.currentDue}`] : []),
     ...(d.hidePay || d.itemizedSummary ? [] : [`${L.paid}: ${d.paid}`, d.fullyPaid ? L.fullyPaid : `${L.totalDue}: ${d.due}`]),
@@ -200,7 +220,7 @@ export function buildInvoiceHTML(d: InvData): string {
     ? d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="num">${esc(l.bags ?? '')}</td><td class="num">${esc(l.kg ?? '')}</td><td class="num">${esc(l.rate ?? '')}</td><td class="amount">${esc(l.total)}</td></tr>`).join('')
     : d.lines.map(l => `<tr><td class="product">${esc(l.name)}</td><td class="details">${esc(l.detail)}</td><td class="amount">${esc(l.total)}</td></tr>`).join('');
   const totalsFooter = hasTabularCols && d.quantityTotals
-    ? `<tfoot><tr><th scope="row">${esc(L.total)}</th><th class="num">${esc(d.quantityTotals.bags)}</th><th class="num">${esc(d.quantityTotals.kg)}</th><th></th><th class="amount">${esc(d.total)}</th></tr></tfoot>`
+    ? `<tfoot><tr><th scope="row">${esc(L.total)}</th><th class="num">${esc(d.quantityTotals.bags)}</th><th class="num">${esc(d.quantityTotals.kg)}</th><th></th><th class="amount">${esc(d.total)}</th></tr>${d.otherExpense ? `<tr><th scope="row" colspan="4">${esc(d.otherExpense.label)}</th><th class="amount">${esc(d.otherExpense.amount)}</th></tr><tr><th scope="row" colspan="4">${esc(L.total)}</th><th class="amount">${esc(d.otherExpense.total)}</th></tr>` : ''}</tfoot>`
     : '';
   const itemsTable = hasTabularCols
     ? `<table class="items-5"><colgroup>${invoiceColumnWidths.map(width => `<col style="width:${width}%">`).join('')}</colgroup><thead><tr><th>${esc(L.product)}</th><th class="num">${esc(L.bags ?? 'বস্তা')}</th><th class="num">${esc(L.kg ?? 'কেজি')}</th><th class="num">${esc(L.rate)}</th><th class="amount">${esc(L.total)}</th></tr></thead><tbody>${rows}</tbody>${totalsFooter}</table>`
