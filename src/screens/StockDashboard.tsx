@@ -18,7 +18,7 @@ import {
 } from '../stockReport';
 
 export function StockDashboard() {
-  const { t, lang, products, services, stockTx, deleteService, saveProduct, adjustStock, deleteProduct } = useApp();
+  const { t, lang, products, services, stockTx, deleteService, saveProduct, adjustStock, deleteProduct, business } = useApp();
   const label = (bn: string, en: string) => lang === 'bn' ? bn : en;
   const digits = (value: string | number) => lang === 'bn' ? toBnDigits(String(value)) : String(value);
   const n = useNum();
@@ -361,6 +361,7 @@ export function StockDashboard() {
 
   const handleExportAuditPDF = () => {
     const ok = exportAuditPDF({
+      shop: business.name,
       auditRows: filteredAuditRows,
       summary: auditSummary,
       note: auditNote,
@@ -373,6 +374,7 @@ export function StockDashboard() {
 
   const handleExportAuditExcel = () => {
     const ok = exportAuditExcel({
+      shop: business.name,
       auditRows: filteredAuditRows,
       summary: auditSummary,
       lang,
@@ -477,6 +479,7 @@ export function StockDashboard() {
       return;
     }
     const ok = exportStockExcel({
+      shop: business.name,
       activeTab,
       items: filteredRows,
       movements: stockTx,
@@ -496,6 +499,7 @@ export function StockDashboard() {
       return;
     }
     const ok = exportStockPDF({
+      shop: business.name,
       activeTab,
       items: filteredRows,
       movements: stockTx,

@@ -8,18 +8,18 @@ const englishReport = (html: string, lang: Lang, preservedValues: unknown[] = []
   const labels: Record<string, string> = {
     'বিক্রয়': 'Sale', 'ক্রয়': 'Purchase', 'বিক্রয় ফেরত': 'Sales return', 'ক্রয় ফেরত': 'Purchase return',
     'প্রারম্ভিক মজুদ': 'Opening stock', 'স্টক সমন্বয়': 'Stock adjustment', 'নষ্ট চাল': 'Damaged stock', 'মুভমেন্ট': 'Movement',
-    'চালের আড়ৎ': 'Chaler Arot', 'তারিখ:': 'Date:', 'পণ্য কোড': 'Product code', 'পণ্যের নাম': 'Product name',
+    'তারিখ:': 'Date:', 'পণ্য কোড': 'Product code', 'পণ্যের নাম': 'Product name',
     'বস্তার সাইজ': 'Bag size', 'বস্তার সাইজ (কেজি)': 'Bag size (kg)', 'মজুদ (বস্তা)': 'Stock (bags)', 'মজুদ (কেজি)': 'Stock (kg)',
     'ক্রয় দর': 'Purchase rate', 'বিক্রয় দর': 'Sale rate', 'স্টক মূল্য (৳)': 'Stock value (৳)', 'মুভমেন্ট টাইপ': 'Movement type',
     'পরিমাণ (কেজি)': 'Quantity (kg)', 'সর্বমোট': 'Total', 'সর্বমোট:': 'Total:',
     'প্রিন্টের তারিখ:': 'Printed on:', 'প্রিন্টের সময়:': 'Printed at:', 'মোট আইটেম সংখ্যা:': 'Total items:',
     'মোট মজুদ (বস্তা)': 'Total stock (bags)', 'মোট মজুদ (কেজি)': 'Total stock (kg)', 'মোট স্টক মূল্যায়ন (৳)': 'Total stock value (৳)',
     'ফিল্টার:': 'Filter:', 'মোট পণ্য সংখ্যা:': 'Products:', 'মোট বস্তা:': 'Bags:', 'মোট কেজি:': 'Kilograms:',
-    'মোট স্টক মূল্য (৳):': 'Stock value (৳):', 'চালের আড়ৎ - পাইকারি চালের মজুদ ও স্টক বিবরণী': 'Chaler Arot - Rice inventory report',
-    'চালের আড়ৎ - স্টক মুভমেন্ট বিবরণী': 'Chaler Arot - Stock movement report', 'মজুদ চাল ও স্টক বিবরণী রিপোর্ট': 'Rice inventory report',
+    'মোট স্টক মূল্য (৳):': 'Stock value (৳):', 'পাইকারি চালের মজুদ ও স্টক বিবরণী': 'Rice inventory report',
+    'স্টক মুভমেন্ট বিবরণী': 'Stock movement report', 'মজুদ চাল ও স্টক বিবরণী রিপোর্ট': 'Rice inventory report',
     'মজুদ চাল ও স্টক মূল্যায়ন বিবরণী রিপোর্ট': 'Rice inventory valuation report', 'স্টক মুভমেন্ট রিপোর্ট': 'Stock movement report',
     'স্টক মুভমেন্ট বিবরণী রিপোর্ট': 'Stock movement report', 'প্রিন্ট / পিডিএফ হিসেবে সংরক্ষণ (Save as PDF)': 'Print / Save as PDF',
-    'বন্ধ করুন': 'Close', 'টি': '', 'এটি একটি কম্পিউটার জেনারেটেড রিপোর্ট • চালের আড়ৎ ম্যানেজমেন্ট সিস্টেম': 'This is a computer generated report • Chaler Arot Management System',
+    'বন্ধ করুন': 'Close', 'টি': '', 'এটি একটি কম্পিউটার জেনারেটেড রিপোর্ট': 'This is a computer generated report',
     'ম্যানুয়াল স্টক অডিট ও নিরীক্ষা বিবরণী': 'Manual stock audit report', 'মোট অডিটকৃত পণ্য:': 'Audited products:', 'পার্থক্যযুক্ত পণ্য:': 'Products with discrepancies:',
     'মোট সিস্টেম কেজি:': 'Total system kg:', 'মোট বাস্তব কেজি:': 'Total physical kg:', 'পার্থক্য (কেজি):': 'Difference (kg):', 'আর্থিক সমন্বয় প্রভাব (৳):': 'Financial adjustment impact (৳):',
     'সিস্টেম মজুদ (বস্তা)': 'System stock (bags)', 'সিস্টেম মজুদ (কেজি)': 'System stock (kg)', 'বাস্তব গণনা (বস্তা)': 'Physical count (bags)', 'বাস্তব গণনা (কেজি)': 'Physical count (kg)',
@@ -30,7 +30,7 @@ const englishReport = (html: string, lang: Lang, preservedValues: unknown[] = []
     'নিট পার্থক্য ও আর্থিক প্রভাব': 'Net difference and financial impact',
     'কেজি': 'kg', 'বস্তা': 'bags', 'মিল': 'matched', 'গণনাকারী / নিরীক্ষক': 'Counted by / auditor',
     'গুদাম ইনচার্জ': 'Warehouse in-charge', 'ব্যবস্থাপক / স্বত্বাধিকারী': 'Manager / owner', 'স্বাক্ষর ও তারিখ': 'Signature and date',
-    'অনুমোদন ও তারিখ': 'Approval and date', 'এটি একটি কম্পিউটার জেনারেটেড স্টক অডিট ও নিরীক্ষা রিপোর্ট • চালের আড়ৎ ম্যানেজমেন্ট সিস্টেম': 'Computer generated stock audit report • Chaler Arot Management System',
+    'অনুমোদন ও তারিখ': 'Approval and date', 'এটি একটি কম্পিউটার জেনারেটেড স্টক অডিট ও নিরীক্ষা রিপোর্ট': 'Computer generated stock audit report',
     'ক্রয় দর (৳/কেজি)': 'Purchase rate (৳/kg)', 'বিক্রয় দর (৳/কেজি)': 'Sale rate (৳/kg)',
     'বাস্তব গণনা': 'Physical count',
     'স্টক অডিট ও নিরীক্ষা রিপোর্ট': 'Stock audit report', 'ম্যানুয়াল স্টক অডিট ও নিরীক্ষা বিবরণী রিপোর্ট': 'Manual stock audit report',
@@ -118,7 +118,10 @@ export function exportStockExcel({
   totalKg,
   totalValuation,
   lang = 'bn',
+  shop,
 }: {
+  /** Saved business name. */
+  shop: string;
   activeTab: 'products' | 'movements';
   items: Array<{
     code: string;
@@ -156,7 +159,7 @@ export function exportStockExcel({
 
   if (activeTab === 'products') {
     const lines: string[] = [
-      ['চালের আড়ৎ - পাইকারি চালের মজুদ ও স্টক বিবরণী'].map(escapeCsv).join(','),
+      [`${shop} - পাইকারি চালের মজুদ ও স্টক বিবরণী`].map(escapeCsv).join(','),
       ['তারিখ:', dateStr].map(escapeCsv).join(','),
       ['মোট পণ্য সংখ্যা:', items.length, 'মোট বস্তা:', totalBags, 'মোট কেজি:', Math.round(totalKg), 'মোট স্টক মূল্য (৳):', Math.round(totalValuation)].map(escapeCsv).join(','),
       '',
@@ -189,10 +192,10 @@ export function exportStockExcel({
       Math.round(totalValuation),
     ].map(escapeCsv).join(','));
 
-    return downloadCSV(`chaler_stock_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, items.flatMap(it => [it.code, it.name])));
+    return downloadCSV(`chaler_stock_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, [shop, ...items.flatMap(it => [it.code, it.name])]));
   } else {
     const lines: string[] = [
-      ['চালের আড়ৎ - স্টক মুভমেন্ট বিবরণী'].map(escapeCsv).join(','),
+      [`${shop} - স্টক মুভমেন্ট বিবরণী`].map(escapeCsv).join(','),
       ['তারিখ:', dateStr].map(escapeCsv).join(','),
       '',
       ['#', 'তারিখ', 'পণ্যের নাম', 'মুভমেন্ট টাইপ', 'পরিমাণ (কেজি)'].map(escapeCsv).join(','),
@@ -208,7 +211,7 @@ export function exportStockExcel({
       ].map(escapeCsv).join(','));
     });
 
-    return downloadCSV(`chaler_stock_movements_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, movements.map(mv => mv.productName)));
+    return downloadCSV(`chaler_stock_movements_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, [shop, ...movements.map(mv => mv.productName)]));
   }
 }
 
@@ -221,7 +224,10 @@ export function buildStockReportHTML({
   totalValuation,
   searchQuery,
   lang = 'bn',
+  shop,
 }: {
+  /** Saved business name. */
+  shop: string;
   activeTab: 'products' | 'movements';
   items: Array<{
     code: string;
@@ -323,7 +329,7 @@ export function buildStockReportHTML({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${isProducts ? 'মজুদ চাল ও স্টক বিবরণী রিপোর্ট' : 'স্টক মুভমেন্ট রিপোর্ট'} - চালের আড়ৎ</title>
+  <title>${isProducts ? 'মজুদ চাল ও স্টক বিবরণী রিপোর্ট' : 'স্টক মুভমেন্ট রিপোর্ট'} - ${esc(shop)}</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -490,7 +496,7 @@ export function buildStockReportHTML({
   <div class="report-wrap">
     <div class="header-box">
       <div>
-        <div class="shop-title">চালের আড়ৎ</div>
+        <div class="shop-title">${esc(shop)}</div>
         <div class="report-title">${isProducts ? 'মজুদ চাল ও স্টক মূল্যায়ন বিবরণী রিপোর্ট' : 'স্টক মুভমেন্ট বিবরণী রিপোর্ট'}</div>
         ${searchQuery ? `<div style="font-size: 12px; color: #64748B; margin-top: 3px;">ফিল্টার: "${esc(searchQuery)}"</div>` : ''}
       </div>
@@ -529,7 +535,7 @@ export function buildStockReportHTML({
     </table>
 
     <div class="footer-note">
-      এটি একটি কম্পিউটার জেনারেটেড রিপোর্ট • চালের আড়ৎ ম্যানেজমেন্ট সিস্টেম
+      এটি একটি কম্পিউটার জেনারেটেড রিপোর্ট • ${esc(shop)}
     </div>
   </div>
 
@@ -542,7 +548,7 @@ export function buildStockReportHTML({
   </script>
 </body>
 </html>`;
-  return englishReport(html, lang, [...items.flatMap(it => [it.code, it.name]), ...movements.map(mv => mv.productName), searchQuery]);
+  return englishReport(html, lang, [shop, ...items.flatMap(it => [it.code, it.name]), ...movements.map(mv => mv.productName), searchQuery]);
 }
 
 export function exportStockPDF({
@@ -554,7 +560,10 @@ export function exportStockPDF({
   totalValuation,
   searchQuery,
   lang = 'bn',
+  shop,
 }: {
+  /** Saved business name. */
+  shop: string;
   activeTab: 'products' | 'movements';
   items: Array<{
     code: string;
@@ -592,6 +601,7 @@ export function exportStockPDF({
     totalValuation,
     searchQuery,
     lang,
+    shop,
   });
 
   const w = window.open('', '_blank');
@@ -623,7 +633,10 @@ export function exportAuditExcel({
   auditRows,
   summary,
   lang = 'bn',
+  shop,
 }: {
+  /** Saved business name. */
+  shop: string;
   auditRows: AuditRow[];
   lang?: Lang;
   summary: {
@@ -647,7 +660,7 @@ export function exportAuditExcel({
   };
 
   const lines: string[] = [
-    ['চালের আড়ৎ - ম্যানুয়াল স্টক অডিট ও নিরীক্ষা বিবরণী'].map(escapeCsv).join(','),
+    [`${shop} - ম্যানুয়াল স্টক অডিট ও নিরীক্ষা বিবরণী`].map(escapeCsv).join(','),
     ['তারিখ:', dateStr].map(escapeCsv).join(','),
     [
       'মোট অডিটকৃত পণ্য:', summary.totalItems,
@@ -709,7 +722,7 @@ export function exportAuditExcel({
     '',
   ].map(escapeCsv).join(','));
 
-  const preserved = auditRows.flatMap(row => [row.code, row.name, row.reason]);
+  const preserved = [shop, ...auditRows.flatMap(row => [row.code, row.name, row.reason])];
   return downloadCSV(`stock_audit_${dateStr}.xlsx`, englishReport(lines.join('\r\n'), lang, preserved));
 }
 
@@ -719,7 +732,10 @@ export function buildAuditReportHTML({
   date,
   note,
   lang = 'bn',
+  shop,
 }: {
+  /** Saved business name. */
+  shop: string;
   auditRows: AuditRow[];
   summary: {
     totalItems: number;
@@ -777,7 +793,7 @@ export function buildAuditReportHTML({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ম্যানুয়াল স্টক অডিট ও নিরীক্ষা রিপোর্ট - চালের আড়ৎ</title>
+  <title>ম্যানুয়াল স্টক অডিট ও নিরীক্ষা রিপোর্ট - ${esc(shop)}</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -955,7 +971,7 @@ export function buildAuditReportHTML({
   <div class="report-wrap">
     <div class="header-box">
       <div>
-        <div class="shop-title">চালের আড়ৎ</div>
+        <div class="shop-title">${esc(shop)}</div>
         <div class="report-title">ম্যানুয়াল স্টক অডিট ও নিরীক্ষা বিবরণী রিপোর্ট</div>
         ${note ? `<div style="font-size: 13px; color: #475569; margin-top: 4px;">অডিট নোট: <strong>${esc(note)}</strong></div>` : ''}
       </div>
@@ -1043,7 +1059,7 @@ export function buildAuditReportHTML({
     </div>
 
     <div class="footer-note">
-      এটি একটি কম্পিউটার জেনারেটেড স্টক অডিট ও নিরীক্ষা রিপোর্ট • চালের আড়ৎ ম্যানেজমেন্ট সিস্টেম
+      এটি একটি কম্পিউটার জেনারেটেড স্টক অডিট ও নিরীক্ষা রিপোর্ট • ${esc(shop)}
     </div>
   </div>
 
@@ -1055,7 +1071,7 @@ export function buildAuditReportHTML({
     };
   </script>
 </body>
-</html>`, lang, [...auditRows.flatMap(row => [row.code, row.name, row.reason]), note]);
+</html>`, lang, [shop, ...auditRows.flatMap(row => [row.code, row.name, row.reason]), note]);
 }
 
 export function exportAuditPDF({
@@ -1064,7 +1080,10 @@ export function exportAuditPDF({
   date,
   note,
   lang = 'bn',
+  shop,
 }: {
+  /** Saved business name. */
+  shop: string;
   auditRows: AuditRow[];
   summary: {
     totalItems: number;
@@ -1087,6 +1106,7 @@ export function exportAuditPDF({
     date,
     note,
     lang,
+    shop,
   });
 
   const w = window.open('', '_blank');

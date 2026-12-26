@@ -125,7 +125,7 @@ export function DailyCashDashboard({ embedded = false }: { embedded?: boolean })
     }
     if (format === 'pdf') {
       const doc: ReportDoc = {
-        language: lang, shop: business?.name ?? label('চালের আড়ৎ', 'Rice Wholesale'),
+        language: lang, shop: business.name,
         title: label('দৈনিক নগদ হিসাব', 'Daily Cash Dashboard'), period: `${label('তারিখ', 'Date')}: ${fd(date)}`,
         meta: [
           { label: label('প্রারম্ভিক ব্যালেন্স', 'Opening balance'), value: m(opening) },

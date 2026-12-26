@@ -538,3 +538,44 @@ test('purchase overpayment lowers the previous due first, then becomes an advanc
   await expect(final).toHaveCount(0);
   expect(await previewRows()).toEqual(['ক্যাশ পরিশোধ৳১১,০০০', 'ছাড়৳১০০', 'পূর্বের মোট বাকি৳৫,০০০', 'অগ্রিম৳১০০']);
 });
+
+test('invoices, previews and stock reports print the saved business name', async ({ page, context }) => {
+  const shop = 'মেসার্স রাসেল ইয়াসিন এন্ড ব্রাদার্স';
+  const saved = { id: 's9', invoiceNo: '77', date: '2026-12-26', createdAt: '2026-12-26T08:06:00Z', total: 5000, paid: 5000, due: 0, discount: 0 };
+  await context.addInitScript(() => { window.print = () => {}; });
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/status')) return route.fulfill({ json: { setup: false, user: { id: 'u1', name: 'Tester', phone: '', email: '', role: 'admin', active: true } } });
+    if (path.endsWith('/settings')) return route.fulfill({ json: { name: shop, phone: '', address: '', currency: 'BDT', language: 'bn' } });
+    if (path.endsWith('/bootstrap')) return route.fulfill({ json: { ...bootstrap, moneyAccounts: [{ id: 'cash1', name: 'Main Cash', type: 'cash', active: true, balance: 100000 }] } });
+    if (path.endsWith('/reminders')) return route.fulfill({ json: { reminders: [] } });
+    if (path.endsWith('/sales') && route.request().method() === 'POST') return route.fulfill({ status: 201, json: { id: 's9', invoiceNo: '77', total: 5000 } });
+    if (path.endsWith('/sales/s9')) return route.fulfill({ json: { ...saved, customer: { id: bootstrap.customers[0].id, name: 'Test customer', mobile: '' }, items: [{ productId: bootstrap.products[0].id, productName: 'Test rice', unit: 'medium', enteredQty: 5, qtyKg: 250, rate: 20 }], payments: [] } });
+    return route.fulfill({ json: [] });
+  });
+  const opened = async (click: () => Promise<void>) => {
+    const popup = context.waitForEvent('page');
+    await click();
+    const doc = await popup;
+    await expect(doc.locator('body')).toContainText(shop);
+    await expect(doc.locator('body')).not.toContainText(/চালের আ(ড়|ড়)/);
+    await doc.close();
+  };
+  await page.goto('/');
+  for (const kind of ['purchase', 'sale'] as const) {
+    await page.getByTestId(`nav-${kind}`).click();
+    await page.getByLabel(kind === 'sale' ? 'Customer code' : 'Vendor code').fill(kind === 'sale' ? '340' : 'VEN-982');
+    await page.getByText(kind === 'sale' ? 'Test customer' : 'Test vendor').first().click();
+    await page.getByLabel('Product code 1').fill('RICE-001');
+    await page.getByLabel('Select product Test rice').click();
+    await page.getByLabel('Quantity 1').fill('5');
+    await page.getByLabel(kind === 'sale' ? 'Sale rate 1' : 'Purchase rate 1').fill('1000');
+    await page.getByTestId('complete-invoice').click();
+    await opened(() => page.getByTestId(`preview-${kind}-invoice`).click());
+    if (kind === 'purchase') { await page.keyboard.press('Escape'); await page.reload(); }
+  }
+  await opened(() => page.getByText('নিশ্চিত ও প্রিন্ট করুন').click());
+  await page.reload();
+  await page.getByTestId('nav-stock').click();
+  await opened(() => page.getByText('পিডিএফ রিপোর্ট', { exact: true }).click());
+});

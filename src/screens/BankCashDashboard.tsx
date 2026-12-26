@@ -15,7 +15,7 @@ import { showEntryError } from '../entryDialog';
 const accountFromUrl = () => typeof window !== 'undefined' ? new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('account') : null;
 
 export function BankCashDashboard() {
-  const { moneyAccounts, refresh, lang, t } = useApp();
+  const { moneyAccounts, refresh, lang, t, business } = useApp();
   const m = useMoney(), fd = useDateStr();
   const { isMobile } = useBreakpoint();
   const label = (bn: string, en: string) => lang === 'bn' ? bn : en;
@@ -129,7 +129,7 @@ export function BankCashDashboard() {
       }
       const doc: ReportDoc = {
         language: lang,
-        shop: label('Bank & Cash', 'ব্যাংক ও নগদ'),
+        shop: business.name,
         title: label('Bank and Cash Ledger', 'ব্যাংক ও নগদ খতিয়ান'),
         period: `${bankReportFrom || label('Account opening', 'অ্যাকাউন্ট খোলার তারিখ')} – ${end}`,
         meta: [

@@ -4078,8 +4078,6 @@ export type KpiPeriod = {
   isCurrent: boolean; // true when the filter is today
 };
 
-const SHOP_NAME = '\u099a\u09be\u09b2\u09c7\u09b0 \u0986\u09a1\u09bc\u09cd\u09b0\u09a4';
-
 /** Whole-card tap target with subtle hover/press feedback. */
 function KpiTile({ label, value, neg, onPress }: { label: string; value: string; neg?: boolean; onPress: () => void }) {
   const [hover, setHover] = useState(false);
@@ -4113,13 +4111,13 @@ function KpiTile({ label, value, neg, onPress }: { label: string; value: string;
  * matching card already uses, so Detail = Preview = Print = Card.
  */
 function useKpiReport(kind: KpiKind, period: KpiPeriod, fin: PeriodFinance | null, kpiTotal: number, collectTotal: number, dueTotal: number, payTotal: number) {
-  const { t, lang, sales, returns, cTx, expenses, customers, vendors, bal } = useApp();
+  const { t, lang, sales, returns, cTx, expenses, customers, vendors, bal, business } = useApp();
   const m = useMoney(); const fd = useDateStr();
   // One pure builder: the same function feeds Detail, Preview and Print, so
   // the three can never disagree.
   const build = React.useCallback((): ReportDoc => {
     const printedAt = printedAtStamp(lang === 'bn');
-    const base = { language: lang, shop: SHOP_NAME, period: period.label, printedAt, printLabel: t('print'), closeLabel: t('cancel') };
+    const base = { language: lang, shop: business.name, period: period.label, printedAt, printLabel: t('print'), closeLabel: t('cancel') };
     const inP = period.inPeriod;
 
     if (kind === 'recv' || kind === 'pay') {
@@ -4242,7 +4240,7 @@ function useKpiReport(kind: KpiKind, period: KpiPeriod, fin: PeriodFinance | nul
       ],
       total: { label: t('netSalesLabel'), value: m(kpiTotal) },
     };
-  }, [kind, period.label, period.inPeriod, fin, kpiTotal, collectTotal, dueTotal, payTotal, t, m, fd, lang, sales, returns, cTx, expenses, customers, vendors, bal]);
+  }, [business.name, kind, period.label, period.inPeriod, fin, kpiTotal, collectTotal, dueTotal, payTotal, t, m, fd, lang, sales, returns, cTx, expenses, customers, vendors, bal]);
   return build;
 }
 
@@ -4312,7 +4310,7 @@ export function KpiDetailModal({ kind, period, fin, kpiTotal, collectTotal, dueT
         keyboardShouldPersistTaps="handled"
       >
         <View style={{ backgroundColor: color.card, borderRadius: 14, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 6 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: color.text }}>{SHOP_NAME}</Text>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: color.text }}>{doc.shop}</Text>
           <Text style={{ fontSize: 14, color: color.muted }}>{doc.period}</Text>
           {(doc.meta ?? []).map((x, i) => (
             <Text key={i} style={{ fontSize: 13, color: color.muted }}>{`${x.label}: ${x.value}`}</Text>

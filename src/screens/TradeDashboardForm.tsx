@@ -191,7 +191,7 @@ const evaluateArithmetic = (source: string): number | null => {
 
 export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: TradeDashboardFormProps) {
   const isSale = mode === 'sale';
-  const { t, lang, products, services, vendors, customers, cTx, vTx, bal, purchase, sale, moneyAccounts, saveExpense, deleteExpense, expenses, sales, purchases, refresh } = useApp();
+  const { t, lang, products, services, vendors, customers, cTx, vTx, bal, purchase, sale, moneyAccounts, saveExpense, deleteExpense, expenses, sales, purchases, refresh, business } = useApp();
   const tx = (bn: string, en: string) => lang === 'bn' ? bn : en;
   const showFormError = (message: string) => showEntryError(lang, message);
   const m = useMoney();
@@ -943,7 +943,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   }, [isSale, sales, purchases, defaultPartyCode, parties, focusCustomerInput]);
 
   const invoiceLabels = (isSaleKind: boolean): InvData['labels'] => ({
-    shop: tx('চালের আড়ত', 'Chaler Arot'),
+    shop: business.name,
     docTitle: isSaleKind ? tx('বিক্রয় ইনভয়েস', 'Sales invoice') : tx('ক্রয় ইনভয়েস', 'Purchase invoice'),
     invoiceNo: tx('ইনভয়েস নম্বর', 'Invoice no.'), date: tx('তারিখ', 'Date'), time: tx('সময়', 'Time'),
     partyLabel: isSaleKind ? tx('কাস্টমার', 'Customer') : tx('সরবরাহকারী', 'Vendor'),
@@ -1058,7 +1058,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
         if (w && !w.closed) w.close();
       }
     );
-  }, [lang, n, cTx, vTx, customers, vendors, products, moneyAccounts, m, mr, tx]);
+  }, [lang, n, cTx, vTx, customers, vendors, products, moneyAccounts, m, mr, tx, business.name]);
 
   // Open Split Confirmation Modal after preliminary validation
   const handleOpenConfirm = useCallback(() => {
