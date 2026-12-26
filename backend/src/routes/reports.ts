@@ -20,6 +20,7 @@ const cleanPartyPaymentNote = (note?: string | null) => note
   ?.replace(/\[\[TRANSPORT_PAYMENT\]\]\s*/g, '')
   .replace(/\[\[TRANSPORT_CONTRA_PURCHASE:[^\]]+\]\]/g, '')
   .replace(/\[\[TRANSPORT_CONTRA_SALE:[^\]]+\]\]/g, '')
+  .replace(/\[\[(?:SALE|PURCHASE)_EXTRA:[^\]]+\]\]/g, '')
   .trim() || undefined;
 
 const moneyAccountLedgerName = (account?: { name: string; type: string } | null) => {

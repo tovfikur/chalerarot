@@ -440,7 +440,7 @@ test('purchase invoice uses the sale layout and adds other expense to the dues',
   expect(savedPurchase).toMatchObject({ discount: 100, otherExpense: 250, paid: 1000 });
 });
 
-test('sale overpayment shows the advance instead of previous and total due', async ({ page, context }) => {
+test('sale overpayment lowers the previous due first, then becomes an advance', async ({ page, context }) => {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/auth/status')) return route.fulfill({ json: { setup: false, user: { id: 'u1', name: 'Tester', phone: '', email: '', role: 'admin', active: true } } });
@@ -460,6 +460,7 @@ test('sale overpayment shows the advance instead of previous and total due', asy
   await page.getByTestId('complete-invoice').click();
   const cash = page.getByLabel('Cash payment amount: Main Cash');
   const final = page.getByTestId('modal-final-balance');
+  await expect(cash).toBeFocused(); // the modal moves the cursor here just after opening
   await page.getByLabel('Discount').fill('100');
   await cash.fill('4900');
   const advance = page.getByTestId('modal-advance');
@@ -467,18 +468,31 @@ test('sale overpayment shows the advance instead of previous and total due', asy
   await expect(final).toHaveText('সর্বমোট বাকি:৳১০৫৯০০');
   await expect(page.getByText('পূর্বের মোট বাকি:')).toBeVisible();
   await cash.fill('7000');
-  await expect(advance).toHaveText('অগ্রিম:৳২১০০');
+  await expect(page.getByTestId('modal-previous-due')).toHaveText('পূর্বের মোট বাকি:৳১০৫৯০০');
+  await expect(page.getByTestId('modal-extra-to-due')).toHaveText('পূর্বের বাকি থেকে জমা:−৳২১০০');
+  await expect(advance).toHaveText('অগ্রিম:৳০');
+  await expect(final).toHaveText('সর্বমোট বাকি:৳১০৩৮০০');
+  const previewRows = async () => {
+    const popup = context.waitForEvent('page');
+    await page.getByTestId('preview-sale-invoice').click();
+    const preview = await popup;
+    const rows = await preview.locator('.summary .row').allTextContents();
+    await preview.close();
+    return rows;
+  };
+  expect(await previewRows()).toEqual([
+    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳০', 'পূর্বের মোট বাকি৳১,০৫,৯০০', 'সর্বমোট বাকি৳১,০৩,৮০০',
+  ]);
+  // 4,900 for the invoice + 1,05,900 old due = 1,10,800; the last 200 is an advance.
+  await cash.fill('111000');
+  await expect(advance).toHaveText('অগ্রিম:৳২০০');
   await expect(final).toHaveCount(0);
-  await expect(page.getByText('পূর্বের মোট বাকি:')).toHaveCount(0);
-  const popup = context.waitForEvent('page');
-  await page.getByTestId('preview-sale-invoice').click();
-  const preview = await popup;
-  await expect(preview.locator('.summary .row')).toHaveText([
-    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳০', 'অগ্রিম৳২,১০০',
+  expect(await previewRows()).toEqual([
+    'ক্যাশ পরিশোধ৳১,১১,০০০', 'ছাড়৳১০০', 'মোট ইনভয়েস বাকি৳০', 'পূর্বের মোট বাকি৳১,০৫,৯০০', 'অগ্রিম৳২০০',
   ]);
 });
 
-test('purchase overpayment shows the advance instead of previous and total due', async ({ page, context }) => {
+test('purchase overpayment lowers the previous due first, then becomes an advance', async ({ page, context }) => {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/auth/status')) return route.fulfill({ json: { setup: false, user: { id: 'u1', name: 'Tester', phone: '', email: '', role: 'admin', active: true } } });
@@ -499,18 +513,28 @@ test('purchase overpayment shows the advance instead of previous and total due',
   const cash = page.getByLabel('Cash payment amount: Main Cash');
   const advance = page.getByTestId('modal-advance');
   const final = page.getByTestId('modal-final-balance');
+  await expect(cash).toBeFocused(); // the modal moves the cursor here just after opening
   await page.getByLabel('Discount').fill('100');
   await cash.fill('5900');
   await expect(advance).toHaveText('অগ্রিম:৳০');
   await expect(final).toHaveText('সর্বমোট বাকি:৳৫০০০');
   await cash.fill('7000');
-  await expect(advance).toHaveText('অগ্রিম:৳১১০০');
+  await expect(page.getByTestId('modal-previous-due')).toHaveText('পূর্বের মোট বাকি:৳৫০০০');
+  await expect(page.getByTestId('modal-extra-to-due')).toHaveText('পূর্বের বাকি পরিশোধ:−৳১১০০');
+  await expect(advance).toHaveText('অগ্রিম:৳০');
+  await expect(final).toHaveText('সর্বমোট বাকি:৳৩৯০০');
+  const previewRows = async () => {
+    const popup = context.waitForEvent('page');
+    await page.getByTestId('preview-purchase-invoice').click();
+    const preview = await popup;
+    const rows = await preview.locator('.summary .row').allTextContents();
+    await preview.close();
+    return rows;
+  };
+  expect(await previewRows()).toEqual(['ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'পূর্বের মোট বাকি৳৫,০০০', 'সর্বমোট বাকি৳৩,৯০০']);
+  // 5,900 for the invoice + 5,000 old due = 10,900; the last 100 is an advance.
+  await cash.fill('11000');
+  await expect(advance).toHaveText('অগ্রিম:৳১০০');
   await expect(final).toHaveCount(0);
-  await expect(page.getByText('পূর্বের মোট বাকি:')).toHaveCount(0);
-  const popup = context.waitForEvent('page');
-  await page.getByTestId('preview-purchase-invoice').click();
-  const preview = await popup;
-  await expect(preview.locator('.summary .row')).toHaveText([
-    'ক্যাশ পরিশোধ৳৭,০০০', 'ছাড়৳১০০', 'অগ্রিম৳১,১০০',
-  ]);
+  expect(await previewRows()).toEqual(['ক্যাশ পরিশোধ৳১১,০০০', 'ছাড়৳১০০', 'পূর্বের মোট বাকি৳৫,০০০', 'অগ্রিম৳১০০']);
 });

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { db } from '../db';
 import { toKg, isUnit, transactionDay, checkPromiseDay } from '../units';
 import { accountBalance, accountBalances, lockAccounts, methodForAmount, moneyBalances, recordMovement, resolveAccount } from '../money';
-import { currentAvgCost, round2, writeMovement } from '../valuation';
+import { avgCost, currentAvgCost, round2, writeMovement } from '../valuation';
 import { lifetimeFinance, periodFinance } from '../finance';
 import { settleAll, settleParty, syncPartyInvoices, buildSettlement, buildPaymentAllocations } from '../settlement';
 import { productJson } from './products';
@@ -20,6 +20,7 @@ const cleanPaymentNote = (note?: string | null) => note
   ?.replace(/\[\[TRANSPORT_PAYMENT\]\]\s*/g, '')
   .replace(/\[\[TRANSPORT_CONTRA_PURCHASE:[^\]]+\]\]/g, '')
   .replace(/\[\[TRANSPORT_CONTRA_SALE:[^\]]+\]\]/g, '')
+  .replace(/\[\[(?:SALE|PURCHASE)_EXTRA:[^\]]+\]\]/g, '')
   .trim() || undefined;
 
 // An invoice needs at least one product or service line.
@@ -185,6 +186,17 @@ const invoicePaymentDetails = async (
   });
 };
 
+/** Money paid with this invoice beyond its total (went to old due or advance). */
+const invoiceExtraDetails = async (kind: 'sale' | 'purchase', invoiceId: string) => {
+  const query = { where: { active: true, note: { contains: invoiceExtraMarker(kind, invoiceId) } }, select: { id: true, paymentNo: true, amount: true, date: true }, orderBy: { createdAt: 'asc' as const } };
+  const rows = kind === 'sale' ? await db.customerPayment.findMany(query) : await db.vendorPayment.findMany(query);
+  const moves = await db.moneyMovement.findMany({ where: { active: true, sourceType: kind === 'sale' ? 'customerPayment' : 'vendorPayment', sourceId: { in: rows.map(row => row.id) } }, include: { moneyAccount: { select: { id: true, name: true } } } });
+  return rows.map(row => {
+    const move = moves.find(m => m.sourceId === row.id);
+    return { ...row, transactionNo: move?.transactionNo ?? row.paymentNo, accountId: move?.moneyAccountId ?? undefined, accountName: move?.moneyAccount?.name ?? undefined };
+  });
+};
+
 // Atomic yearly invoice counter. A single upsert statement so concurrent
 // transactions never receive the same number. Never derived from row counts.
 export type TxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
@@ -222,6 +234,63 @@ async function assertLastStockEvent(t: TxClient, productIds: string[], createdAt
   if (later) throw Object.assign(new Error('This invoice cannot be edited because later stock transactions use its inventory. Create a correcting entry instead.'), { status: 409, code: 'LATER_STOCK_ACTIVITY' });
 }
 
+/**
+ * Cost per kg a sale line takes out of stock. An untouched purchase price uses the
+ * exact average: a rounded one times the quantity can exceed the value on hand and
+ * would block selling the last bags. A price the user really chose is kept as typed.
+ */
+function saleUnitCost(p: { name: string; qtyKg: number; stockValue: number; cost: number }, unit: string, enteredQty: number, qtyKg: number, requested: unknown, allowNegativeStock: boolean): number {
+  const perUnit = qtyKg / enteredQty;
+  const unitName = unit === 'kg' ? 'কেজি' : unit === 'ton' ? 'টন' : 'বস্তা';
+  const bn = (n: number) => String(round2(n)).replace(/\d/g, digit => String.fromCharCode(0x09e6 + Number(digit)));
+  const average = avgCost(p.qtyKg, p.stockValue, p.cost);
+  if (qtyKg > p.qtyKg) {
+    if (!allowNegativeStock) throw Object.assign(new Error(`মজুদ অপর্যাপ্ত: ${p.name}। মজুদ আছে ${bn(p.qtyKg / perUnit)} ${unitName}, বিক্রি করতে চাইছেন ${bn(enteredQty)} ${unitName}। মজুদের বেশি বিক্রি করতে সেটিংস থেকে "ঋণাত্মক মজুদে বিক্রির অনুমতি" চালু করুন।`), { status: 400, code: 'OUT_OF_STOCK' });
+    return round2(average); // provisional; the next purchase corrects it
+  }
+  const typed = requested === undefined ? average : num(requested, average);
+  // Older clients and invoice edits send the average itself, rounded per kg or per bag.
+  const roundedAverages = [round2(average), round2(Math.round(round2(average) * perUnit) / perUnit)];
+  if (requested === undefined || roundedAverages.some(cost => Math.abs(cost - typed) < 0.001)) return average;
+  if (typed < 0) throw Object.assign(new Error('Purchase cost cannot be negative.'), { status: 400 });
+  if (qtyKg === p.qtyKg && Math.abs(p.stockValue - qtyKg * typed) > 0.01) throw Object.assign(new Error(`${p.name}: সব মজুদ একসাথে বিক্রি করলে গড় ক্রয়দরই ধরতে হবে (প্রতি ${unitName} ৳${bn(average * perUnit)})। গড় ক্রয়দরের ঘরটি খালি রাখুন।`), { status: 400, code: 'COST_NOT_AVERAGE' });
+  if (round2(p.stockValue - qtyKg * typed) < -0.01) throw Object.assign(new Error(`${p.name}: দেওয়া ক্রয়দর মজুদ মূল্যের চেয়ে বেশি। প্রতি ${unitName} সর্বোচ্চ ৳${bn(Math.floor(p.stockValue / qtyKg * perUnit * 100) / 100)} দেওয়া যাবে, অথবা ঘরটি খালি রাখলে গড় ক্রয়দর ধরা হবে।`), { status: 400, code: 'COST_EXCEEDS_STOCK_VALUE' });
+  return typed;
+}
+
+// Money paid with an invoice beyond its total. It is saved as an ordinary collection
+// (sale) or supplier payment (purchase), so it first lowers the old due and only the
+// rest is an advance. The marker lets an edit or delete of the invoice find it again.
+const invoiceExtraMarker = (kind: 'sale' | 'purchase', invoiceId: string) => `[[${kind === 'sale' ? 'SALE' : 'PURCHASE'}_EXTRA:${invoiceId}]]`;
+
+async function postInvoiceExtra(t: TxClient, kind: 'sale' | 'purchase', invoice: { id: string; invoiceNo: string | null }, partyId: string, day: string, note: unknown, payments: { account: { id: string; type: string; name?: string }; amount: number }[], alreadyPaid = 0) {
+  const text = typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : invoice.invoiceNo ?? '';
+  const data = { date: day, note: `${invoiceExtraMarker(kind, invoice.id)} ${text}`.trim() };
+  // Like any other supplier payment, new extra money must be in the account. An edit that does not raise it is left alone.
+  const checkFunds = kind === 'purchase' && round2(payments.reduce((sum, p) => sum + p.amount, 0)) > alreadyPaid;
+  if (checkFunds) await lockAccounts(t, payments.map(p => p.account.id));
+  for (const { account, amount } of payments) {
+    if (!(amount > 0)) continue;
+    if (checkFunds && round2(await accountBalance(t, account.id)) < amount) {
+      throw Object.assign(new Error(`${account.name ?? 'অ্যাকাউন্ট'}: ইনভয়েসের অতিরিক্ত ৳${amount} দেওয়ার মতো টাকা এই অ্যাকাউন্টে নেই।`), { status: 400, code: 'PAYMENT_FUNDS' });
+    }
+    const payment = kind === 'sale'
+      ? await t.customerPayment.create({ data: { ...data, paymentNo: await nextPaymentNo(t, 'received'), customerId: partyId, amount } })
+      : await t.vendorPayment.create({ data: { ...data, paymentNo: await nextPaymentNo(t), vendorId: partyId, amount } });
+    await recordMovement(t, { accountId: account.id, method: account.type as any, direction: kind === 'sale' ? 'in' : 'out', amount, date: day, sourceType: kind === 'sale' ? 'customerPayment' : 'vendorPayment', sourceId: payment.id, note: text || null });
+  }
+}
+
+/** Each payment's part beyond what the invoice itself takes, filled in the order entered. */
+function extraPayments<A>(payments: { account: A; amount: number }[], forInvoice: number) {
+  let left = forInvoice;
+  return payments.map(({ account, amount }) => {
+    const used = Math.min(left, amount);
+    left = round2(left - used);
+    return { account, amount: round2(amount - used) };
+  }).filter(payment => payment.amount > 0);
+}
+
 async function editSale(req: Request, res: Response) {
   try {
     const { customerId, lines, discount, paid, transportPaid, transportPaymentNote, transportContraPurchaseNo, accountId, next, date, payments, paymentNote } = req.body ?? {};
@@ -246,10 +315,10 @@ async function editSale(req: Request, res: Response) {
       const payAccount = !split && cashPay > 0 ? await resolveAccount(t, { accountId, method: accountId ? undefined : 'cash' }) : null;
       const allowNegativeStock = (await t.businessSettings.findUnique({ where: { id: 'main' }, select: { allowNegativeStock: true } }))?.allowNegativeStock ?? false;
 
-      // Undo the old sale into stock at its saved AVCO cost, then repost the
+      // Undo the old sale into stock at exactly the value it took out, then repost the
       // edited lines at the AVCO that now applies at this point in history.
-      for (const item of old.items) await writeMovement(t, item.productId, { type: 'SALE_EDIT_REVERSAL', bucket: 'sellable', qtyKg: item.qtyKg, unitCost: item.unitCost, date: old.date, refId: old.id });
-      const customerPayments = await t.customerPayment.findMany({ where: { saleId: old.id, returnId: null, active: true }, select: { id: true } });
+      for (const item of old.items) await writeMovement(t, item.productId, { type: 'SALE_EDIT_REVERSAL', bucket: 'sellable', qtyKg: item.qtyKg, unitCost: item.qtyKg > 0 ? item.cogs / item.qtyKg : item.unitCost, date: old.date, refId: old.id });
+      const customerPayments = await t.customerPayment.findMany({ where: { active: true, OR: [{ saleId: old.id, returnId: null }, { note: { contains: invoiceExtraMarker('sale', old.id) } }] }, select: { id: true } });
       await t.moneyMovement.updateMany({ where: { sourceType: 'customerPayment', sourceId: { in: customerPayments.map(p => p.id) } }, data: { active: false } });
       await t.customerPayment.updateMany({ where: { id: { in: customerPayments.map(p => p.id) } }, data: { active: false } });
       await t.saleItem.deleteMany({ where: { saleId: old.id } });
@@ -266,18 +335,12 @@ async function editSale(req: Request, res: Response) {
         const rate = num(line.rate, product.price);
         if (!(rate > 0)) throw Object.assign(new Error('Invalid sale rate'), { status: 400 });
         const currentAvg = await currentAvgCost(t, product.id);
-        const becomesNegative = qtyKg > product.qtyKg;
-        if (becomesNegative && !allowNegativeStock) throw Object.assign(new Error(`Not enough stock: ${product.name}`), { status: 400 });
-        const requestedUnitCost = line.unitCost === undefined ? currentAvg : num(line.unitCost, currentAvg);
-        if (requestedUnitCost < 0) throw Object.assign(new Error('Purchase cost cannot be negative.'), { status: 400 });
-        const unitCost = becomesNegative ? currentAvg : requestedUnitCost;
-        if (!becomesNegative && round2(product.stockValue - qtyKg * unitCost) < -0.01) throw Object.assign(new Error(`Purchase cost exceeds the available inventory value for ${product.name}.`), { status: 400 });
-        if (!becomesNegative && qtyKg >= product.qtyKg && Math.abs(product.stockValue - qtyKg * unitCost) > 0.01) throw Object.assign(new Error(`When selling all remaining ${product.name} stock, use its current average cost.`), { status: 400 });
+        const unitCost = saleUnitCost(product, line.unit, enteredQty, qtyKg, line.unitCost, allowNegativeStock);
         const lineCogs = round2(qtyKg * unitCost);
         const negativeStockQtyKg = round2(Math.max(0, qtyKg - Math.max(0, product.qtyKg)));
         subtotal = round2(subtotal + qtyKg * rate); cogs = round2(cogs + lineCogs);
-        savedItems.push({ includeInLandingBags: line.includeInLandingBags !== false, productId: product.id, unit: line.unit, enteredQty, qtyKg, rate, unitCost, cogs: lineCogs, negativeStockQtyKg });
-        const customCostNote = Math.abs(unitCost - currentAvg) >= 0.01;
+        savedItems.push({ includeInLandingBags: line.includeInLandingBags !== false, productId: product.id, unit: line.unit, enteredQty, qtyKg, rate, unitCost: round2(unitCost), cogs: lineCogs, negativeStockQtyKg });
+        const customCostNote = Math.abs(round2(unitCost) - currentAvg) >= 0.01;
         const nextAverage = product.qtyKg - qtyKg > 0 ? round2((product.stockValue - qtyKg * unitCost) / (product.qtyKg - qtyKg)) : unitCost;
         await writeMovement(t, product.id, {
           type: 'SALE', bucket: 'sellable', qtyKg: -qtyKg, unitCost, date: day, refId: old.id,
@@ -324,6 +387,8 @@ async function editSale(req: Request, res: Response) {
           note: `[[TRANSPORT_CONTRA_SALE:${old.id}]] ${transportPaymentNote ?? 'Transport payment (paid directly by customer)'} · ${old.invoiceNo ?? old.id}`,
         } });
       }
+      if (validCustomerId) await postInvoiceExtra(t, 'sale', old, validCustomerId, day, paymentNote,
+        extraPayments(split ? split.map((x: any, i: number) => ({ account: payAccounts[i], amount: round2(num(x.amount)) })) : payAccount ? [{ account: payAccount, amount: cashPay }] : [], cappedCashPay));
       if (old.customerId && old.customerId !== validCustomerId) await syncPartyInvoices('sale', old.customerId, t);
       if (validCustomerId) await syncPartyInvoices('sale', validCustomerId, t);
       for (const vendorId of new Set([...oldContraPayments.map(payment => payment.vendorId), ...(contraPurchase ? [contraPurchase.vendorId] : [])])) await syncPartyInvoices('purchase', vendorId, t);
@@ -359,7 +424,9 @@ async function editPurchase(req: Request, res: Response) {
 
       // Remove the prior receipt from inventory at its saved landed unit cost.
       for (const item of old.items) await writeMovement(t, item.productId, { type: 'PURCHASE_EDIT_REVERSAL', bucket: 'sellable', qtyKg: -item.qtyKg, unitCost: item.unitCost, date: old.date, forceUnitCost: true, refId: old.id });
-      const oldPayments = await t.vendorPayment.findMany({ where: { purchaseId: old.id, returnId: null, active: true }, select: { id: true } });
+      const oldPayments = await t.vendorPayment.findMany({ where: { active: true, OR: [{ purchaseId: old.id, returnId: null }, { note: { contains: invoiceExtraMarker('purchase', old.id) } }] }, select: { id: true, purchaseId: true, amount: true } });
+      const oldExtras = oldPayments.filter(p => !p.purchaseId);
+      await t.moneyMovement.updateMany({ where: { sourceType: 'vendorPayment', sourceId: { in: oldExtras.map(p => p.id) } }, data: { active: false } });
       await t.moneyMovement.updateMany({ where: { sourceType: 'purchase', sourceId: { startsWith: old.id }, active: true }, data: { active: false } });
       await t.vendorPayment.updateMany({ where: { id: { in: oldPayments.map(p => p.id) } }, data: { active: false } });
       await t.purchaseItem.deleteMany({ where: { purchaseId: old.id } });
@@ -398,6 +465,9 @@ async function editPurchase(req: Request, res: Response) {
         let remaining = cappedPay;
         for (let i = 0; i < split.length && remaining > 0; i++) { const amount = round2(Math.min(remaining, num(split[i].amount))); if (amount > 0) { await postPayment(amount, payAccounts[i]); remaining = round2(remaining - amount); } }
       } else if (payAccount && cappedPay > 0) await postPayment(cappedPay, payAccount);
+      await postInvoiceExtra(t, 'purchase', old, vendor.id, day, paymentNote,
+        extraPayments(split ? split.map((x: any, i: number) => ({ account: payAccounts[i], amount: round2(num(x.amount)) })) : payAccount ? [{ account: payAccount, amount: pay }] : [], cappedPay),
+        round2(oldExtras.reduce((sum, p) => sum + p.amount, 0)));
       if (old.vendorId !== vendor.id) await syncPartyInvoices('purchase', old.vendorId, t);
       await syncPartyInvoices('purchase', vendor.id, t);
       return { id: old.id, invoiceNo: old.invoiceNo, total };
@@ -482,12 +552,12 @@ async function deleteSale(req: Request, res: Response) {
       await assertLastStockEvent(t, [...old.items.map(item => item.productId), ...stockRows.map(row => row.productId)], old.createdAt, old.id);
       await keepDeletedInvoiceAdvances(t, 'sale', old.id);
       await removeInvoiceStockHistory(t, old.items.map(item => item.productId), old.id);
-      const payments = await t.customerPayment.findMany({ where: { saleId: old.id, returnId: null }, select: { id: true } });
+      const payments = await t.customerPayment.findMany({ where: { OR: [{ saleId: old.id, returnId: null }, { note: { contains: invoiceExtraMarker('sale', old.id) } }] }, select: { id: true } });
       await t.moneyMovement.deleteMany({ where: { OR: [
         { sourceType: 'customerPayment', sourceId: { in: payments.map(payment => payment.id) } },
         { sourceType: 'sale', OR: [{ sourceId: old.id }, { sourceId: { startsWith: `${old.id}:` } }] },
       ] } });
-      await t.customerPayment.deleteMany({ where: { saleId: old.id, returnId: null } });
+      await t.customerPayment.deleteMany({ where: { id: { in: payments.map(payment => payment.id) } } });
       const deletedExpenses = await deleteLinkedInvoiceExpenses(t, old.invoiceNo);
       await t.sale.delete({ where: { id: old.id } });
       if (old.customerId) await syncPartyInvoices('sale', old.customerId, t);
@@ -515,12 +585,12 @@ async function deletePurchase(req: Request, res: Response) {
       await assertLastStockEvent(t, [...old.items.map(item => item.productId), ...stockRows.map(row => row.productId)], old.createdAt, old.id);
       await keepDeletedInvoiceAdvances(t, 'purchase', old.id);
       await removeInvoiceStockHistory(t, old.items.map(item => item.productId), old.id);
-      const payments = await t.vendorPayment.findMany({ where: { purchaseId: old.id, returnId: null }, select: { id: true } });
+      const payments = await t.vendorPayment.findMany({ where: { OR: [{ purchaseId: old.id, returnId: null }, { note: { contains: invoiceExtraMarker('purchase', old.id) } }] }, select: { id: true } });
       await t.moneyMovement.deleteMany({ where: { OR: [
         { sourceType: 'purchase', OR: [{ sourceId: old.id }, { sourceId: { startsWith: `${old.id}:` } }] },
         { sourceType: 'vendorPayment', sourceId: { in: payments.map(payment => payment.id) } },
       ] } });
-      await t.vendorPayment.deleteMany({ where: { purchaseId: old.id, returnId: null } });
+      await t.vendorPayment.deleteMany({ where: { id: { in: payments.map(payment => payment.id) } } });
       const deletedExpenses = await deleteLinkedInvoiceExpenses(t, old.invoiceNo);
       await t.purchase.delete({ where: { id: old.id } });
       await syncPartyInvoices('purchase', old.vendorId, t);
@@ -618,6 +688,7 @@ tx.get('/sales/:id', async (req: Request, res: Response) => {
     returns: s.returns.map(r => ({ id: r.id, returnNo: r.returnNo, date: r.date, amount: r.totalAmount })),
     payment: await paymentOf('sale', s.id),
     payments: await invoicePaymentDetails('sale', s.id, s.customerId),
+    extraPayments: await invoiceExtraDetails('sale', s.id),
   });
 });
 
@@ -693,26 +764,18 @@ tx.post('/sales', async (req: Request, res: Response) => {
         const rate = l?.rate === undefined ? p.price : num(l.rate);
         if (!(rate > 0)) throw Object.assign(new Error('Invalid sale rate'), { status: 400, code: 'RATE_INVALID' });
         const currentAvg = await currentAvgCost(t, p.id);
-        // The invoice purchase-price field is the chosen COGS/inventory issue
-        // cost. When omitted, use the current moving average.
-        const requestedUnitCost = entered > 0 && l.unitCost !== undefined ? num(l.unitCost, currentAvg) : currentAvg;
-        if (requestedUnitCost < 0) throw Object.assign(new Error('Purchase cost cannot be negative.'), { status: 400 });
 
         if (entered > 0) {
           // Standard sale line
           const qtyKg = Math.round(toKg(p, l.unit, entered) * 100) / 100;
-          const becomesNegative = qtyKg > p.qtyKg;
-          if (becomesNegative && !allowNegativeStock) throw Object.assign(new Error(`Not enough stock: ${p.name}`), { status: 400 });
-          const unitCost = becomesNegative ? currentAvg : requestedUnitCost;
-          if (!becomesNegative && round2(p.stockValue - qtyKg * unitCost) < -0.01) throw Object.assign(new Error(`Purchase cost exceeds the available inventory value for ${p.name}.`), { status: 400 });
-          if (!becomesNegative && qtyKg >= p.qtyKg && Math.abs(p.stockValue - qtyKg * unitCost) > 0.01) throw Object.assign(new Error(`When selling all remaining ${p.name} stock, use its current average cost.`), { status: 400 });
+          const unitCost = saleUnitCost(p, l.unit, entered, qtyKg, l.unitCost, allowNegativeStock);
           const lineCogs = round2(qtyKg * unitCost);
           const negativeStockQtyKg = round2(Math.max(0, qtyKg - Math.max(0, p.qtyKg)));
           cogs += lineCogs;
           sub += round2(qtyKg * rate);
-          items.push({ includeInLandingBags: l.includeInLandingBags !== false, productId: p.id, unit: l.unit, enteredQty: entered, qtyKg, rate, unitCost, cogs: lineCogs, negativeStockQtyKg });
+          items.push({ includeInLandingBags: l.includeInLandingBags !== false, productId: p.id, unit: l.unit, enteredQty: entered, qtyKg, rate, unitCost: round2(unitCost), cogs: lineCogs, negativeStockQtyKg });
           // Selling leaves quantity AND inventory value (AVCO out).
-          const customCostNote = Math.abs(unitCost - currentAvg) >= 0.01;
+          const customCostNote = Math.abs(round2(unitCost) - currentAvg) >= 0.01;
           const nextAverage = p.qtyKg - qtyKg > 0 ? round2((p.stockValue - qtyKg * unitCost) / (p.qtyKg - qtyKg)) : unitCost;
           const movement = await writeMovement(t, p.id, {
             type: 'SALE', bucket: 'sellable', qtyKg: -qtyKg, unitCost, date: day,
@@ -725,7 +788,7 @@ tx.post('/sales', async (req: Request, res: Response) => {
           const absEntered = Math.abs(entered);
           const returnKg = Math.round(toKg(p, l.unit, absEntered) * 100) / 100;
           const lineAmount = round2(returnKg * rate);
-          const unitCost = requestedUnitCost;
+          const unitCost = currentAvg;
           const lineCogs = round2(returnKg * unitCost);
           returnTotalAmount = round2(returnTotalAmount + lineAmount);
           returnCogsReversed = round2(returnCogsReversed + lineCogs);
@@ -872,6 +935,8 @@ tx.post('/sales', async (req: Request, res: Response) => {
         } });
         await syncPartyInvoices('purchase', contraPurchase.vendorId, t);
       }
+      if (validCustomerId) await postInvoiceExtra(t, 'sale', sale, validCustomerId, day, paymentNote,
+        extraPayments(splitPayments ? splitPayments.map((x: any, i: number) => ({ account: splitAccounts[i], amount: round2(num(x.amount)) })) : payAccount ? [{ account: payAccount, amount: cashPay }] : [], cappedCashPay));
       let advanceApplied = 0;
       if (validCustomerId && num(advanceToApply) > 0) {
         const applyAmount = Math.min(round2(num(advanceToApply)), due);
@@ -883,8 +948,8 @@ tx.post('/sales', async (req: Request, res: Response) => {
     });
     res.status(201).json(result);
   } catch (e: unknown) {
-    const err = e as { status?: number; message?: string };
-    res.status(err.status ?? 500).json({ error: err.message ?? 'Failed to create sale' });
+    const err = e as { status?: number; message?: string; code?: string };
+    res.status(err.status ?? 500).json({ error: err.message ?? 'Failed to create sale', code: err.code });
   }
 });
 
@@ -967,6 +1032,7 @@ tx.get('/purchases/:id', async (req: Request, res: Response) => {
     services: p.services.map(serviceLineJson),
     payment: await paymentOf('purchase', p.id),
     payments: await invoicePaymentDetails('purchase', p.id, p.vendorId),
+    extraPayments: await invoiceExtraDetails('purchase', p.id),
     returns: p.returns.map(r => ({ id: r.id, returnNo: r.returnNo, date: r.date, amount: r.totalAmount })),
   });
 });
@@ -1178,6 +1244,8 @@ tx.post('/purchases', async (req: Request, res: Response) => {
           sourceType: 'purchase', sourceId: pur.id, note: paymentNote ?? pur.invoiceNo,
         });
       }
+      await postInvoiceExtra(t, 'purchase', pur, String(vendorId), day, paymentNote,
+        extraPayments(splitPayments ? splitPayments.map((x: any, i: number) => ({ account: splitAccounts[i], amount: round2(num(x.amount)) })) : payAccount ? [{ account: payAccount, amount: pay }] : [], cappedPayP));
       let advanceApplied = 0;
       if (num(advanceToApply) > 0) {
         const applyAmount = Math.min(round2(num(advanceToApply)), due);
@@ -1190,8 +1258,8 @@ tx.post('/purchases', async (req: Request, res: Response) => {
     });
     res.status(201).json(result);
   } catch (e: unknown) {
-    const err = e as { status?: number; message?: string };
-    res.status(err.status ?? 500).json({ error: err.message ?? 'Failed to create purchase' });
+    const err = e as { status?: number; message?: string; code?: string };
+    res.status(err.status ?? 500).json({ error: err.message ?? 'Failed to create purchase', code: err.code });
   }
 });
 
@@ -1584,6 +1652,12 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     rets.filter(r => r.saleId).map(r => ({ invoiceId: r.saleId, amount: r.totalAmount, settlement: r.settlement as 'credit' | 'refund', refundAmount: r.refundAmount })),
     customerPayments.map(p => ({ id: p.id, partyId: p.customerId ?? '', invoiceId: p.saleId, returnId: p.returnId, date: p.date, amount: p.amount, createdAt: p.createdAt, allocationLocked: p.allocationLocked, allocations: p.allocations.map(a => ({ invoiceId: a.saleId, amount: a.amount })) })),
   );
+  // Paid with an invoice beyond its total, per sale and purchase id.
+  const invoiceExtraPaid = new Map<string, number>();
+  for (const p of [...customerPayments, ...vendorPayments]) {
+    const invoiceId = p.note?.match(/\[\[(?:SALE|PURCHASE)_EXTRA:([^\]]+)\]\]/)?.[1];
+    if (invoiceId) invoiceExtraPaid.set(invoiceId, round2((invoiceExtraPaid.get(invoiceId) ?? 0) + p.amount));
+  }
   const salePaymentBreakdown = new Map<string, { cashPaid: number; bankPaid: number }>();
   // Discounts and customer-paid transport settle the invoice without cash or bank money.
   const isTransportPayment = (note?: string | null) => Boolean(note?.startsWith('[[TRANSPORT_PAYMENT]]'));
@@ -1638,14 +1712,15 @@ tx.get('/bootstrap', async (_req: Request, res: Response) => {
     customers: customers.map(c => ({ id: c.id, code: c.code ?? undefined, name: c.name, mobile: c.mobile, address: c.address ?? undefined, opening: c.openingDue, next: c.nextDate ?? undefined })),
     vendors: vendors.map(v => ({ id: v.id, code: v.code ?? undefined, name: v.name, mobile: v.mobile, address: v.address ?? undefined, opening: v.openingPayable, next: v.nextDate ?? undefined })),
     sales: sales.map(s => {
+      const extraPaid = invoiceExtraPaid.get(s.id) ?? 0;
       const st = saleSet.get(s.id);
       const breakdown = salePaymentBreakdown.get(s.id);
-      return { id: s.id, customerId: s.customerId ?? undefined, date: s.date, total: s.total, paid: st?.paid ?? s.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? s.due, status: st?.status ?? 'due', profit: s.profit, cogs: cogsBySale.get(s.id) ?? 0, invoiceNo: s.invoiceNo ?? undefined, createdAt: s.createdAt, items: saleLinesById.get(s.id) ?? [], services: servicesByInvoice.get(s.id) ?? [], discount: s.discount, transportPaid: saleTransportPaid.get(s.id) ?? 0, paymentNote: s.paymentNote ?? (salePaymentNotes.get(s.id)?.join(' · ') || null) };
+      return { id: s.id, customerId: s.customerId ?? undefined, date: s.date, total: s.total, paid: st?.paid ?? s.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? s.due, status: st?.status ?? 'due', profit: s.profit, cogs: cogsBySale.get(s.id) ?? 0, invoiceNo: s.invoiceNo ?? undefined, createdAt: s.createdAt, items: saleLinesById.get(s.id) ?? [], services: servicesByInvoice.get(s.id) ?? [], discount: s.discount, transportPaid: saleTransportPaid.get(s.id) ?? 0, extraPaid, paymentNote: s.paymentNote ?? (salePaymentNotes.get(s.id)?.join(' · ') || null) };
     }),
     purchases: purchases.map(p => {
       const st = purSet.get(p.id);
       const breakdown = purchasePaymentBreakdown.get(p.id);
-      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [], services: servicesByInvoice.get(p.id) ?? [] };
+      return { id: p.id, vendorId: p.vendorId, date: p.date, createdAt: p.createdAt, extraPaid: invoiceExtraPaid.get(p.id) ?? 0, discount: p.discount, otherExpense: p.otherExpense, paymentNote: p.paymentNote, total: p.total, paid: st?.paid ?? p.paid, cashPaid: breakdown?.cashPaid ?? 0, bankPaid: breakdown?.bankPaid ?? 0, due: st?.due ?? p.due, status: st?.status ?? 'due', invoiceNo: p.invoiceNo ?? undefined, items: purchaseLinesById.get(p.id) ?? [], services: servicesByInvoice.get(p.id) ?? [] };
     }),
     customerPayments: customerPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), customerId: p.customerId ?? 'cash', amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, saleId: p.saleId ?? undefined, method: p.returnId ? undefined : (inMethod.get(`p:${p.id}`) ?? (p.saleId ? inMethod.get(`s:${p.saleId}`) : undefined)), accountId: p.returnId ? undefined : inAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : inAccount.get(p.id)?.accountName, isDiscount: p.isDiscount || undefined })),
     vendorPayments: vendorPayments.map(p => ({ id: p.id, paymentNo: p.paymentNo, transactionNo: paymentTransactionNo.get(p.id), vendorId: p.vendorId, amount: p.amount, date: p.date, note: cleanPaymentNote(p.note), returnId: p.returnId ?? undefined, returnNo: p.returnId ? retNo.get(p.returnId) : undefined, createdAt: p.createdAt, purchaseId: p.purchaseId ?? undefined, method: p.returnId ? undefined : (outMethod.get(p.id) ?? purchaseMethod.get(`vp:${p.id}`) ?? (p.purchaseId ? purchaseMethod.get(`p:${p.purchaseId}`) : undefined)), accountId: p.returnId ? undefined : outAccount.get(p.id)?.accountId, accountName: p.returnId ? undefined : outAccount.get(p.id)?.accountName, isDiscount: p.isDiscount || undefined })),

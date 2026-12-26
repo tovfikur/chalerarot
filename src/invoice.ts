@@ -33,8 +33,8 @@ export type InvData = {
   itemizedSummary?: boolean;
   /** An empty amount leaves its row out. */
   balanceSummary?: { previousDue: string; amount?: string; currentDue: string };
-  /** More was paid than the invoice amount: shown in place of the balance summary. */
-  advanceSummary?: { label: string; amount: string };
+  /** More was paid than was owed: shown in place of the balance summary. `previousDue` is the old due it cleared first. */
+  advanceSummary?: { label: string; amount: string; previousDue?: string };
 };
 
 // Product, bags, kg, rate per bag, total. Percentages are shared with the printed table.
@@ -143,7 +143,7 @@ export function invoicePaidRows(entries: { method: string; amount: number }[], l
 // Everything below the product lines of a sale or purchase invoice. `total` is net of discount;
 // the printed total is gross, so the discount appears as its own row after the bank payment.
 export function tradeInvoiceSummary(
-  sale: { total: number; discount: number; otherExpense?: number; otherExpenseInTotal?: boolean; due: number; previousDue?: number; currentDue?: number },
+  sale: { total: number; discount: number; otherExpense?: number; otherExpenseInTotal?: boolean; due: number; previousDue?: number; currentDue?: number; extraPaid?: number },
   paid: { method: string; amount: number }[], lang: 'bn' | 'en', money: (value: number) => string,
   // Purchase invoices always list the discount, ৳0 included, but leave out dues that are zero.
   purchase = false,
@@ -164,16 +164,19 @@ export function tradeInvoiceSummary(
     fullyPaid: false,
     balanceSummary: previousDue === undefined || currentDue === undefined ? undefined
       : { previousDue: purchase && Math.abs(previousDue) < 0.005 ? '' : money(previousDue), currentDue: positive(currentDue) },
-    advanceSummary: purchase && currentDue !== undefined && currentDue <= -0.005
-      ? { label: lang === 'bn' ? 'অগ্রিম' : 'Advance', amount: money(-currentDue) } : undefined,
+    advanceSummary: (purchase || sale.extraPaid) && currentDue !== undefined && currentDue <= -0.005
+      ? { label: lang === 'bn' ? 'অগ্রিম' : 'Advance', amount: money(-currentDue), previousDue: previousDue && previousDue > 0.005 ? money(previousDue) : undefined } : undefined,
   };
 }
 
-type SavedPaidDoc = { paid: number; payments?: InvoicePayment[]; payment?: TxnPayment };
+/** Total received with a sale beyond its own amount. */
+export const savedExtraPaid = (doc: { extraPayments?: { amount: number }[] }) => (doc.extraPayments ?? []).reduce((sum, payment) => sum + payment.amount, 0);
+
+type SavedPaidDoc = { paid: number; payments?: InvoicePayment[]; extraPayments?: InvoicePayment[]; payment?: TxnPayment };
 
 export function savedInvoicePaidEntries(doc: SavedPaidDoc, accounts: { id: string; type: string }[]) {
   if (!doc.payments?.length) return [{ method: doc.payment?.method === 'cash' || doc.payment?.method === 'bank' ? doc.payment.method : 'other', amount: doc.paid }];
-  return doc.payments.map(payment => {
+  return [...doc.payments, ...(doc.extraPayments ?? [])].map(payment => {
     const type = accounts.find(account => account.id === payment.accountId)?.type ?? doc.payment?.method;
     const method = payment.discount || payment.descriptionCode === 'discount' ? 'discount'
       : payment.transportContra || payment.transportPayment || payment.descriptionCode === 'transport' ? 'transport'
@@ -208,7 +211,7 @@ export function buildInvoiceText(d: InvData): string {
     ...(d.payments?.length ? [] : [`${L.total}: ${d.total}`]),
     ...(d.otherExpense ? [`${d.otherExpense.label}: ${d.otherExpense.amount}`, `${L.total}: ${d.otherExpense.total}`] : []),
     ...(d.itemizedSummary ? [...(d.paidRows ?? []).map(row => `${row.label}: ${row.amount}`), ...(d.due ? [`${L.totalDue}: ${d.due}`] : [])] : []),
-    ...(d.advanceSummary ? [`${d.advanceSummary.label}: ${d.advanceSummary.amount}`]
+    ...(d.advanceSummary ? [...(d.advanceSummary.previousDue ? [`${L.previousDue}: ${d.advanceSummary.previousDue}`] : []), `${d.advanceSummary.label}: ${d.advanceSummary.amount}`]
       : d.balanceSummary ? ([[L.previousDue, d.balanceSummary.previousDue], [L.amount, d.balanceSummary.amount], [L.currentDue, d.balanceSummary.currentDue]]).flatMap(([label, value]) => value ? [`${label}: ${value}`] : []) : []),
     ...(d.hidePay || d.itemizedSummary ? [] : [`${L.paid}: ${d.paid}`, d.fullyPaid ? L.fullyPaid : `${L.totalDue}: ${d.due}`]),
     ...(d.extra ?? []).map(e => `${e.label}: ${e.value}`),
@@ -268,7 +271,7 @@ ${itemsTable}
 ${totalsFooter ? '' : `<div class="summary"><div class="row big"><span>${esc(L.total)}</span><span>${esc(d.total)}</span></div></div>`}
 ${d.hidePay ? '' : `<div class="summary">${paidRows.map(row => `<div class="row"><span>${esc(row.label)}</span><span>${esc(row.amount)}</span></div>`).join('')}
 ${d.fullyPaid ? `<div class="row"><span>${esc(L.fullyPaid)}</span><span>✓</span></div>` : d.due ? `<div class="row"><span>${esc(L.totalDue)}</span><span>${esc(d.due)}</span></div>` : ''}</div>`}
-${d.advanceSummary ? `<div class="summary"><div class="row big"><span>${esc(d.advanceSummary.label)}</span><span>${esc(d.advanceSummary.amount)}</span></div></div>` : d.balanceSummary && (d.balanceSummary.previousDue || d.balanceSummary.currentDue) ? `<div class="summary">${d.balanceSummary.previousDue ? `<div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div>` : ''}${d.balanceSummary.amount ? `<div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div>` : ''}${d.balanceSummary.currentDue ? `<div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div>` : ''}</div>` : ''}
+${d.advanceSummary ? `<div class="summary">${d.advanceSummary.previousDue ? `<div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.advanceSummary.previousDue)}</span></div>` : ''}<div class="row big"><span>${esc(d.advanceSummary.label)}</span><span>${esc(d.advanceSummary.amount)}</span></div></div>` : d.balanceSummary && (d.balanceSummary.previousDue || d.balanceSummary.currentDue) ? `<div class="summary">${d.balanceSummary.previousDue ? `<div class="row"><span>${esc(L.previousDue)}</span><span>${esc(d.balanceSummary.previousDue)}</span></div>` : ''}${d.balanceSummary.amount ? `<div class="row"><span>${esc(L.amount)}</span><span>${esc(d.balanceSummary.amount)}</span></div>` : ''}${d.balanceSummary.currentDue ? `<div class="row big"><span>${esc(L.currentDue)}</span><span>${esc(d.balanceSummary.currentDue)}</span></div>` : ''}</div>` : ''}
 ${(d.extra ?? []).map(e => `<div class="row${e.tone === 'loss' ? ' loss' : ''}"><span>${esc(e.label)}</span><span>${esc(e.value)}</span></div>`).join('')}
 ${d.next ? `<div class="row"><span>${esc(L.payDate)}</span><span>${esc(d.next)}</span></div>` : ''}
 <hr /><div class="center">${esc(L.thanks)}</div>

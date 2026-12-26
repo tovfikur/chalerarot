@@ -93,6 +93,8 @@ export type SaleDetail = {
   total: number; paid: number; due: number; status?: SettlementStatus; nextDate?: string;
   customer: { id?: string; name: string; mobile: string } | null; items: TxnItem[];
   payment?: TxnPayment; payments?: InvoicePayment[]; returns?: { id: string; returnNo?: string; date: string; amount: number }[];
+  /** Received with the sale beyond its total: lowered the old due or became an advance. */
+  extraPayments?: InvoicePayment[];
 };
 export type PurchaseDetail = {
   services?: ServiceLine[];
@@ -101,6 +103,8 @@ export type PurchaseDetail = {
   total: number; paid: number; due: number; status?: SettlementStatus; nextDate?: string;
   vendor: { id?: string; name: string; mobile: string }; items: TxnItem[];
   payment?: TxnPayment; payments?: InvoicePayment[]; returns?: { id: string; returnNo?: string; date: string; amount: number }[];
+  /** Paid with the purchase beyond its total: lowered the old due or became an advance. */
+  extraPayments?: InvoicePayment[];
 };
 
 // Stable internal payment method values. Never store translated labels.
@@ -231,8 +235,8 @@ export const api = {
     services?: ServiceItem[];
     customers: import('./store').Party[];
     vendors: import('./store').Party[];
-    sales: { id: string; customerId?: string; date: string; discount?: number | null; transportPaid?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; services?: ServiceLine[]; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
-    purchases: { id: string; vendorId: string; date: string; createdAt?: string; discount?: number | null; otherExpense?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; services?: ServiceLine[]; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] }[];
+    sales: { id: string; customerId?: string; date: string; discount?: number | null; transportPaid?: number; extraPaid?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; profit: number; cogs: number; invoiceNo?: string; createdAt?: string; services?: ServiceLine[]; items?: { includeInLandingBags?: boolean; productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number }[] }[];
+    purchases: { id: string; vendorId: string; date: string; extraPaid?: number; createdAt?: string; discount?: number | null; otherExpense?: number; paymentNote?: string | null; total: number; paid: number; cashPaid?: number; bankPaid?: number; due: number; status: SettlementStatus; invoiceNo?: string; services?: ServiceLine[]; items?: { productId: string; productName: string; productCode?: string; unit: string; enteredQty: number; qtyKg: number; rate: number; otherCostTotal?: number }[] }[];
     customerPayments: { id: string; paymentNo: string; transactionNo?: string; customerId: string; amount: number; date: string; note?: string; method?: string; returnId?: string; returnNo?: string; createdAt?: string; saleId?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
     vendorPayments: { id: string; paymentNo: string; transactionNo?: string; vendorId: string; amount: number; date: string; note?: string; returnId?: string; returnNo?: string; createdAt?: string; purchaseId?: string; method?: string; accountId?: string; accountName?: string; isDiscount?: boolean }[];
     movements: { id: string; productId: string; productName: string; type: string; qty: number; bags: number; unitCost: number; bagUnitPrice: number; amount: number; date: string; transactionNo?: string; note?: string }[];

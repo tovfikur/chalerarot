@@ -19,7 +19,7 @@ import { MonthCal } from '../screens';
 import { InvoiceProductRow } from '../InvoiceProductRow';
 import { BagUnit, kgPerUnit } from '../bags';
 import { api, SaleDetail, PurchaseDetail, ServiceItem } from '../api';
-import { UnitNames, InvData, invoiceProductColumns, invoiceQuantityTotals, invoiceServiceLine, fmtTime, savedInvoicePaidEntries, tradeInvoiceSummary, unitDetail, buildInvoiceHTML, invoicePaymentAmount } from '../invoice';
+import { UnitNames, InvData, invoiceProductColumns, invoiceQuantityTotals, invoiceServiceLine, fmtTime, savedInvoicePaidEntries, savedExtraPaid, tradeInvoiceSummary, unitDetail, buildInvoiceHTML, invoicePaymentAmount } from '../invoice';
 import { showEntryError } from '../entryDialog';
 import { partyBalanceSnapshot } from '../partyBalance';
 
@@ -445,6 +445,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   // Copy feedback toast
   const [copiedToast, setCopiedToast] = useState<string | null>(null);
   const [editLoading, setEditLoading] = useState(!!editId);
+  const [editExtraPaid, setEditExtraPaid] = useState(0);
   const [editPaymentUnsupported, setEditPaymentUnsupported] = useState(false);
 
   useEffect(() => {
@@ -490,7 +491,9 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       if (transportPayments.length) setTransportCost(String(transportPayments.reduce((sum, p) => sum + p.amount, 0)));
       const contraTransport = transportPayments.find(p => p.contraPurchaseInvoiceNo);
       setTransportPurchaseInvoiceNo(contraTransport?.contraPurchaseInvoiceNo ?? '');
-      for (const p of ordinaryPaymentLines) {
+      const extraLines = doc.extraPayments ?? [];
+      setEditExtraPaid(savedExtraPaid(doc));
+      for (const p of [...ordinaryPaymentLines, ...extraLines]) {
         const account = moneyAccounts.find(a => a.id === p.accountId);
         if (account?.type === 'bank' || account?.type === 'cash') {
           setPaymentAmounts(v => ({ ...v, [account.id]: String(parseNum(v[account.id]) + p.amount) }));
@@ -518,8 +521,13 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   const prevDue = useMemo(() => {
     if (!selectedPartyId) return 0;
     const b = bal(isSale ? 'c' : 'v', selectedPartyId);
-    return b ? b.balance : 0;
-  }, [selectedPartyId, bal, isSale]);
+    if (!b) return 0;
+    // While editing, leave this invoice's own total and payments out of the previous balance.
+    const ownRows = editId ? (isSale ? cTx : vTx).filter(x => x.partyId === selectedPartyId && [x.id, x.saleId, x.purchaseId].includes(editId)) : [];
+    if (!ownRows.length) return b.balance;
+    const own = ownRows.reduce((sum, x) => sum + (x.kind === 'sale' || x.kind === 'purchase' ? x.amount : -x.amount), 0) - editExtraPaid;
+    return Math.round((b.balance - own) * 100) / 100;
+  }, [selectedPartyId, bal, isSale, editId, editExtraPaid, cTx, vTx]);
 
   const draftKey = `${DRAFT_STORAGE_KEY_PREFIX}${mode}${editId ? '_' + editId : ''}`;
   const [readyDraftKey, setReadyDraftKey] = useState('');
@@ -634,10 +642,13 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
   const netInvoiceBalance = invoiceValue - totalPaid - numDiscount;
   const invoiceDue = Math.max(0, netInvoiceBalance);
   // Money paid beyond this invoice, by the customer or to the supplier (return credit alone is not an advance).
-  const overpaidAdvance = Math.round(Math.min(totalPaid, Math.max(0, -netInvoiceBalance)) * 100) / 100;
+  const overpaid = Math.round(Math.min(isSale ? cashBankPaid : totalPaid, Math.max(0, totalPaid - Math.max(0, invoiceValue - numDiscount))) * 100) / 100;
+  // The extra first pays the party's previous due; only the rest is an advance.
+  const extraToPreviousDue = Math.min(overpaid, Math.max(0, prevDue));
+  const overpaidAdvance = Math.round((overpaid - extraToPreviousDue) * 100) / 100;
   // Total due: invoice due + previous due (or reduced by net return credit)
   const selectedAdvance = Math.min(advanceToApply, Math.max(0, -prevDue), invoiceDue);
-  const totalDue = Math.max(0, Math.max(0, prevDue) + invoiceDue - selectedAdvance);
+  const totalDue = Math.max(0, Math.max(0, prevDue) + invoiceDue - selectedAdvance - extraToPreviousDue);
   const grandTotal = totalDue;
 
   // Copy helper
@@ -982,7 +993,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
       quantityTotals: invoiceQuantityTotals(lines, n),
       paid: m(totalPaid + selectedAdvance),
       ...tradeInvoiceSummary({ total, discount: numDiscount, otherExpense: isSale ? 0 : numOtherExpense, otherExpenseInTotal: true, due: invoiceDue - selectedAdvance, previousDue: prevDue, currentDue: totalDue }, paidEntries, lang, mr, !isSale),
-      advanceSummary: overpaidAdvance > 0 ? { label: tx('অগ্রিম', 'Advance'), amount: mr(overpaidAdvance) } : undefined,
+      advanceSummary: overpaidAdvance > 0 ? { label: tx('অগ্রিম', 'Advance'), amount: mr(overpaidAdvance), previousDue: prevDue > 0 ? mr(prevDue) : undefined } : undefined,
     };
     preview.document.write(buildInvoiceHTML(doc));
     preview.document.close();
@@ -1011,7 +1022,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           : { kg: 'kg', small: 'Small bag', medium: 'Bag', large: 'Large bag', ton: 'ton' };
         const paymentTotals = invoicePaymentAmount(d.payments, d.paid, d.total);
         const previousDue = partySnapshot?.previousDue ?? balanceBefore ?? 0;
-        const currentDue = Math.round((previousDue + d.total - paymentTotals.paid) * 100) / 100;
+        const currentDue = Math.round((previousDue + d.total - paymentTotals.paid - savedExtraPaid(d)) * 100) / 100;
         const lines = d.items.map(it => {
           const columns = invoiceProductColumns(it, kgPerUnit(products.find(p => p.id === it.productId), 'medium'), n, mr);
           const quantity = unitDetail(it.unit, it.enteredQty, it.qtyKg, un, n);
@@ -1027,7 +1038,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           lines,
           quantityTotals: invoiceQuantityTotals(lines, n),
           paid: m(paymentTotals.paid),
-          ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSaleKind ? 0 : pd.otherExpense, otherExpenseInTotal: !isSaleKind && pd.otherExpenseInTotal, due: paymentTotals.due, previousDue, currentDue },
+          ...tradeInvoiceSummary({ total: d.total, discount: d.discount ?? 0, otherExpense: isSaleKind ? 0 : pd.otherExpense, otherExpenseInTotal: !isSaleKind && pd.otherExpenseInTotal, due: paymentTotals.due, previousDue, currentDue, extraPaid: savedExtraPaid(d) },
             savedInvoicePaidEntries(d, moneyAccounts), lang, mr, !isSaleKind),
           next: d.nextDate,
           extra: belowCostLoss > 0 ? [{
@@ -1186,13 +1197,9 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
         }
 
         const enteredPurchaseRate = parseNum(l.purchaseRate);
-        const defaultPurchaseRate = Math.round((prod?.cost || 0) * per);
-        const effectivePurchaseRate = enteredPurchaseRate > 0 ? enteredPurchaseRate : defaultPurchaseRate;
 
         // Rate per KG for backend (since backend records rate per KG and sub += qtyKg * rate)
         const ratePerKg = per > 0 ? (effectiveRate / per) : effectiveRate;
-        // Purchase cost per KG for backend (if admin modified purchase price)
-        const unitCostPerKg = effectivePurchaseRate > 0 ? (effectivePurchaseRate / per) : (prod?.cost || 0);
         const otherCostPerBag = !isSale ? parseNum(l.otherCost) : 0;
         const transportCostPerBag = !isSale ? parseNum(l.transportCost) : 0;
 
@@ -1202,7 +1209,8 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
           enteredQty: enteredQty,
           includeInLandingBags: isSale ? l.includeInLandingBags !== false : undefined,
           rate: Math.round(ratePerKg * 100) / 100,
-          unitCost: isSale ? Math.round(unitCostPerKg * 100) / 100 : undefined,
+          // Only a typed purchase price is sent; otherwise the server uses the exact average.
+          unitCost: isSale && enteredPurchaseRate > 0 ? Math.round(enteredPurchaseRate / per * 100) / 100 : undefined,
           otherCost: !isSale && otherCostPerBag > 0 ? otherCostPerBag : undefined,
           otherCostPerBag: !isSale && otherCostPerBag > 0 ? otherCostPerBag : undefined,
           transportCost: !isSale && transportCostPerBag > 0 ? transportCostPerBag : undefined,
@@ -2887,7 +2895,7 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                         <Text style={{ fontSize: 13, fontWeight: '800', color: totalDue > 0 ? '#DC2626' : '#15803D' }}>
                           ৳{localeDigits(String(Math.round(totalDue)), lang)}
                           {prevDue > 0 ? ` (${tx('ইনভয়েস বাকি:', 'Invoice due:')} ৳${lang === 'bn' ? toBnDigits(String(Math.round(invoiceDue))) : Math.round(invoiceDue)})` : ''}
-                          {prevDue + netInvoiceBalance < 0 ? ` (${tx('ফেরত:', 'Refund:')} ৳${lang === 'bn' ? toBnDigits(String(Math.round(Math.abs(prevDue + netInvoiceBalance)))) : Math.round(Math.abs(prevDue + netInvoiceBalance))})` : ''}
+                          {overpaidAdvance > 0 ? ` (${tx('অগ্রিম:', 'Advance:')} ৳${localeDigits(String(Math.round(overpaidAdvance)), lang)})` : prevDue + netInvoiceBalance < 0 ? ` (${tx('ফেরত:', 'Refund:')} ৳${lang === 'bn' ? toBnDigits(String(Math.round(Math.abs(prevDue + netInvoiceBalance)))) : Math.round(Math.abs(prevDue + netInvoiceBalance))})` : ''}
                         </Text>
                       </View>
                     </View> : null}
@@ -3009,12 +3017,6 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                       <Text style={{ fontSize: 16, fontWeight: '800', color: '#B45309' }}>৳{toBnDigits(String(Math.round(invoiceDue)))}</Text>
                     </View>
 
-                    {/* Advance: ৳0 until more than the invoice amount is paid */}
-                    <View testID="modal-advance" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 5 }}>
-                      <Text style={{ fontSize: 14, fontWeight: '700', color: '#047857' }}>{tx('অগ্রিম:', 'Advance:')}</Text>
-                      <Text style={{ fontSize: 16, fontWeight: '800', color: '#047857' }}>৳{localeDigits(String(Math.round(overpaidAdvance)), lang)}</Text>
-                    </View>
-
                     {/* 6. Prior due or available party advance */}
                     {prevDue < 0 ? <View style={{ padding: 9, backgroundColor: '#ECFDF5', borderRadius: 8, borderWidth: 1, borderColor: '#A7F3D0', marginVertical: 5 }}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 3 }}>
@@ -3033,10 +3035,20 @@ export function TradeDashboardForm({ mode, onDone, onOpenHistory, editId }: Trad
                         <Text style={{ fontSize: 12, fontWeight: '600', color: '#047857' }}>{tx('এই ইনভয়েসে সমন্বয়:', 'Applied to this invoice:')}</Text>
                         <Text style={{ fontSize: 13, fontWeight: '800', color: '#047857' }}>৳{toBnDigits(String(Math.round(selectedAdvance)))}</Text>
                       </View>
-                    </View> : overpaidAdvance > 0 ? null : <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 5 }}>
+                    </View> : prevDue > 0 ? <View testID="modal-previous-due" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 5 }}>
                       <Text style={{ fontSize: 14, fontWeight: '700', color: '#64748B' }}>{tx('পূর্বের মোট বাকি:', 'Previous balance due:')}</Text>
-                      <Text style={{ fontSize: 16, fontWeight: '800', color: '#DC2626' }}>৳{toBnDigits(String(Math.round(prevDue)))}</Text>
-                    </View>}
+                      <Text style={{ fontSize: 16, fontWeight: '800', color: '#DC2626' }}>৳{localeDigits(String(Math.round(prevDue)), lang)}</Text>
+                    </View> : null}
+                    {extraToPreviousDue > 0 ? <View testID="modal-extra-to-due" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 5 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '700', color: '#047857' }}>{isSale ? tx('পূর্বের বাকি থেকে জমা:', 'Paid toward previous due:') : tx('পূর্বের বাকি পরিশোধ:', 'Paid toward previous due:')}</Text>
+                      <Text style={{ fontSize: 16, fontWeight: '800', color: '#047857' }}>−৳{localeDigits(String(Math.round(extraToPreviousDue)), lang)}</Text>
+                    </View> : null}
+
+                    {/* Advance: ৳0 until more than the invoice amount is paid */}
+                    <View testID="modal-advance" style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 5 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '700', color: '#047857' }}>{tx('অগ্রিম:', 'Advance:')}</Text>
+                      <Text style={{ fontSize: 16, fontWeight: '800', color: '#047857' }}>৳{localeDigits(String(Math.round(overpaidAdvance)), lang)}</Text>
+                    </View>
 
                     {/* 7. A CLEAR SEPARATOR LINE */}
                     {overpaidAdvance > 0 ? null : <><View style={{ height: 2, backgroundColor: '#94A3B8', marginVertical: 8 }} />
